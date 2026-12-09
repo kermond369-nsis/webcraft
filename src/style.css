@@ -210,6 +210,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  z-index: 15;
 }
 
 .wc-badge {
@@ -308,6 +309,14 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 7px;
+  pointer-events: none;
+  z-index: 10;
+  transition: opacity 0.12s ease;
+}
+
+.wc-hotbar-wrap.wc-spyglass-hidden {
+  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
@@ -1534,7 +1543,7 @@ body {
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  z-index: 11;
+  z-index: 4;
   background:
     radial-gradient(
       ellipse at center,
@@ -1904,6 +1913,1252 @@ body {
   .wc-touch-actions {
     right: 14px;
     bottom: 72px;
+    grid-template-columns: repeat(2, 54px);
+    gap: 8px;
+  }
+
+  .wc-touch-btn {
+    width: 54px;
+    height: 54px;
+  }
+}
+
+/* ============================================================================
+ * Phase 5: Survival Vitals, Status Effects, Overlays, Death Screen,
+ *          4-Slot Armor Panel & Expanded Workstations (Furnace / Brewing / 3×3)
+ * ============================================================================ */
+
+.wc-debug-val.danger {
+  color: #e66a58;
+}
+
+/* Full-screen survival overlays (Hurt Flash, Nausea Swirl, Fire Flames, Suffocation) */
+.wc-hurt-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 11;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(195, 32, 28, 0) 42%,
+    rgba(182, 24, 22, 0.34) 78%,
+    rgba(148, 12, 12, 0.72) 100%
+  );
+  box-shadow: inset 0 0 68px rgba(214, 38, 32, 0.55);
+  transition: opacity 0.08s linear;
+}
+
+.wc-nausea-overlay {
+  position: absolute;
+  inset: -14%;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 11;
+  background:
+    radial-gradient(
+      ellipse at center,
+      rgba(92, 118, 42, 0) 34%,
+      rgba(104, 122, 46, 0.28) 72%,
+      rgba(56, 72, 28, 0.64) 100%
+    ),
+    conic-gradient(
+      from 0deg at 50% 50%,
+      rgba(138, 168, 52, 0.14),
+      rgba(58, 92, 54, 0.06),
+      rgba(156, 134, 48, 0.14),
+      rgba(48, 76, 44, 0.06),
+      rgba(138, 168, 52, 0.14)
+    );
+  transition: opacity 0.22s ease;
+}
+
+.wc-nausea-overlay.active {
+  animation: wc-nausea-swirl 4.2s ease-in-out infinite alternate;
+}
+
+@keyframes wc-nausea-swirl {
+  0% {
+    transform: scale(1) rotate(-3deg);
+  }
+  50% {
+    transform: scale(1.06) rotate(3deg);
+  }
+  100% {
+    transform: scale(1.02) rotate(-2deg);
+  }
+}
+
+.wc-fire-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 11;
+  background:
+    linear-gradient(
+      to top,
+      rgba(235, 92, 20, 0.42) 0%,
+      rgba(220, 120, 28, 0.16) 24%,
+      rgba(220, 120, 28, 0) 48%
+    ),
+    radial-gradient(
+      ellipse at center,
+      rgba(230, 110, 24, 0) 54%,
+      rgba(210, 68, 14, 0.28) 100%
+    );
+  box-shadow: inset 0 -24px 48px rgba(242, 108, 22, 0.5);
+  transition: opacity 0.16s ease;
+  overflow: hidden;
+}
+
+.wc-fire-overlay.active {
+  opacity: 1;
+}
+
+.wc-fire-flames-svg {
+  position: absolute;
+  left: -4%;
+  right: -4%;
+  bottom: -2px;
+  width: 108%;
+  height: min(17vh, 136px);
+  display: block;
+}
+
+.wc-fire-layer-back {
+  fill: rgba(236, 94, 20, 0.56);
+  transform-origin: bottom center;
+}
+
+.wc-fire-layer-front {
+  fill: rgba(252, 174, 52, 0.62);
+  transform-origin: bottom center;
+}
+
+.wc-fire-overlay.active .wc-fire-layer-back {
+  animation: wc-fire-flicker-a 0.42s ease-in-out infinite alternate;
+}
+
+.wc-fire-overlay.active .wc-fire-layer-front {
+  animation: wc-fire-flicker-b 0.31s ease-in-out infinite alternate;
+}
+
+@keyframes wc-fire-flicker-a {
+  0% {
+    transform: translateX(-1.2%) scaleY(0.95);
+  }
+  100% {
+    transform: translateX(1.2%) scaleY(1.08);
+  }
+}
+
+@keyframes wc-fire-flicker-b {
+  0% {
+    transform: translateX(1%) scaleY(1.06);
+  }
+  100% {
+    transform: translateX(-1%) scaleY(0.9);
+  }
+}
+
+.wc-suffocation-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 11;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(16, 14, 12, 0.48) 15%,
+    rgba(10, 9, 8, 0.88) 70%,
+    rgba(6, 5, 4, 0.97) 100%
+  );
+  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.92);
+  transition: opacity 0.1s ease;
+}
+
+.wc-suffocation-overlay.active {
+  opacity: 1;
+}
+
+/* Eating / Drinking Progress Indicator near Crosshair */
+.wc-eat-progress {
+  position: absolute;
+  top: calc(50% + 26px);
+  left: 50%;
+  transform: translate(-50%, 3px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s ease, transform 0.1s ease;
+  z-index: 12;
+}
+
+.wc-eat-progress.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.wc-eat-bar-track {
+  width: 68px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(20, 17, 14, 0.84);
+  border: 1px solid rgba(184, 115, 51, 0.45);
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.wc-eat-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #c97a34, #f0ba64);
+  transition: width 0.04s linear;
+}
+
+.wc-eat-progress.drink .wc-eat-bar-fill {
+  background: linear-gradient(90deg, #4f9bb8, #8adbf5);
+}
+
+.wc-eat-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: #f3dec0;
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+}
+
+/* ============================================================================
+ * Survival Vitals Bar (Directly Above Hotbar)
+ * ============================================================================ */
+.wc-vitals-bar {
+  width: 514px;
+  max-width: calc(100vw - 20px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 4px;
+  pointer-events: none;
+}
+
+.wc-vitals-bar.hidden {
+  display: none;
+}
+
+.wc-vitals-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wc-vitals-left {
+  align-items: flex-start;
+}
+
+.wc-vitals-right {
+  align-items: flex-end;
+}
+
+.wc-vitals-row {
+  display: flex;
+  align-items: center;
+  gap: 1.5px;
+  min-height: 17px;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.78));
+}
+
+.wc-vitals-row.hidden {
+  display: none;
+}
+
+.wc-vital-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.wc-vital-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.wc-vitals-health.hurt-flash .wc-heart svg {
+  filter: drop-shadow(0 0 3px rgba(255, 224, 220, 0.92));
+}
+
+.wc-vitals-row.low-jitter .wc-vital-icon {
+  animation: wc-vital-jitter 0.24s steps(2, end) infinite;
+}
+
+@keyframes wc-vital-jitter {
+  0% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+  100% {
+    transform: translateY(1px);
+  }
+}
+
+/* ============================================================================
+ * Status Effects / Buffs HUD Stack (Top-Right, Below F3 Button)
+ * ============================================================================ */
+.wc-status-effects {
+  position: absolute;
+  top: 52px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 13;
+  max-height: calc(100vh - 200px);
+  overflow: hidden;
+}
+
+.wc-status-effects.hidden {
+  display: none;
+}
+
+.wc-effect-badge {
+  --wc-eff-color: #df9a57;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 134px;
+  padding: 6px 10px 8px 8px;
+  border-radius: var(--wc-radius-sm);
+  background: rgba(22, 20, 18, 0.84);
+  border: 1px solid rgba(184, 115, 51, 0.45);
+  border-left: 3px solid var(--wc-eff-color);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(242, 236, 225, 0.06);
+  overflow: hidden;
+}
+
+.wc-effect-badge.beneficial {
+  border-color: rgba(196, 152, 74, 0.56);
+  border-left-color: var(--wc-eff-color);
+  background: linear-gradient(135deg, rgba(30, 32, 24, 0.86), rgba(22, 20, 18, 0.86));
+}
+
+.wc-effect-badge.harmful {
+  border-color: rgba(201, 76, 62, 0.62);
+  border-left-color: #d95348;
+  background: linear-gradient(135deg, rgba(40, 20, 18, 0.88), rgba(22, 18, 17, 0.88));
+}
+
+.wc-effect-badge.expiring {
+  animation: wc-effect-pulse 0.72s ease-in-out infinite;
+}
+
+@keyframes wc-effect-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 0.46;
+    transform: translateX(-2px);
+  }
+}
+
+.wc-effect-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: rgba(16, 14, 12, 0.72);
+  border: 1px solid rgba(242, 236, 225, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wc-eff-color);
+  flex-shrink: 0;
+}
+
+.wc-effect-icon svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+.wc-effect-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wc-effect-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wc-text-primary);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.wc-effect-level {
+  font-family: var(--wc-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--wc-brass-bright);
+  margin-left: 2px;
+}
+
+.wc-effect-badge.harmful .wc-effect-level {
+  color: #f09589;
+}
+
+.wc-effect-time {
+  font-family: var(--wc-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--wc-text-secondary);
+}
+
+.wc-effect-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.wc-effect-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--wc-eff-color);
+  opacity: 0.85;
+}
+
+/* ============================================================================
+ * Death & Respawn Modal Overlay
+ * ============================================================================ */
+.wc-death-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(96, 18, 18, 0.66) 0%,
+    rgba(36, 10, 10, 0.84) 55%,
+    rgba(14, 7, 7, 0.94) 100%
+  );
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  pointer-events: auto;
+  animation: wc-death-fade 0.28s ease-out;
+}
+
+.wc-death-backdrop.hidden {
+  display: none;
+}
+
+@keyframes wc-death-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.wc-death-card {
+  width: min(420px, 92vw);
+  padding: 30px 28px 26px;
+  border-radius: var(--wc-radius-lg);
+  background: linear-gradient(180deg, rgba(32, 18, 17, 0.94), rgba(20, 14, 13, 0.96));
+  border: 1px solid rgba(208, 72, 62, 0.58);
+  box-shadow:
+    0 20px 54px rgba(0, 0, 0, 0.75),
+    0 0 40px rgba(176, 36, 32, 0.25),
+    inset 0 1px 0 rgba(255, 200, 190, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.wc-death-emblem {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: rgba(156, 28, 28, 0.22);
+  border: 1px solid rgba(224, 88, 78, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wc-death-emblem svg {
+  width: 30px;
+  height: 30px;
+}
+
+.wc-death-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #f8d8d2;
+  text-shadow: 0 3px 16px rgba(218, 48, 42, 0.65), 0 2px 3px rgba(0, 0, 0, 0.9);
+}
+
+.wc-death-cause {
+  font-size: 14px;
+  color: #d6b6ae;
+  line-height: 1.5;
+  margin-bottom: 8px;
+}
+
+.wc-death-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.wc-btn-respawn {
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  background: linear-gradient(180deg, #b84237 0%, #8a2820 100%);
+  border-color: rgba(236, 126, 114, 0.72);
+  color: #fff6f4;
+  box-shadow: 0 5px 18px rgba(176, 46, 38, 0.36), inset 0 1px 0 rgba(255, 224, 218, 0.24);
+}
+
+.wc-btn-respawn:hover {
+  background: linear-gradient(180deg, #cb4c40 0%, #9b3027 100%);
+  border-color: #f3a49b;
+}
+
+.wc-btn-death-menu {
+  width: 100%;
+  padding: 10px 16px;
+}
+
+/* ============================================================================
+ * 4-Slot Armor Equipment Panel in Backpack Modal
+ * ============================================================================ */
+.wc-equip-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.wc-armor-panel {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--wc-radius-md);
+  background: rgba(28, 24, 20, 0.86);
+  border: 1px solid var(--wc-brass-border-subtle);
+}
+
+.wc-armor-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wc-armor-panel-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--wc-text-secondary);
+  text-transform: uppercase;
+}
+
+.wc-armor-stats-pill {
+  font-family: var(--wc-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wc-brass-bright);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(184, 115, 51, 0.16);
+  border: 1px solid rgba(184, 115, 51, 0.36);
+}
+
+.wc-armor-slots {
+  display: grid;
+  grid-template-columns: repeat(4, 52px);
+  gap: 6px;
+}
+
+.wc-armor-slot {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex-direction: column;
+  gap: 1px;
+  background: rgba(22, 19, 16, 0.85);
+  border: 1px dashed rgba(184, 115, 51, 0.36);
+}
+
+.wc-armor-slot.equipped {
+  border-style: solid;
+  border-color: rgba(223, 154, 87, 0.7);
+  background: rgba(46, 38, 30, 0.9);
+  box-shadow: inset 0 0 10px rgba(223, 154, 87, 0.14);
+}
+
+.wc-armor-placeholder-svg {
+  width: 22px;
+  height: 22px;
+  color: rgba(181, 170, 157, 0.38);
+  pointer-events: none;
+}
+
+.wc-armor-slot-tag {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--wc-text-muted);
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Creative Catalog Search Bar */
+.wc-catalog-toolbar {
+  margin-top: 8px;
+}
+
+.wc-catalog-search {
+  width: 100%;
+  font-family: var(--wc-font-sans);
+  font-size: 12px;
+  padding: 7px 11px;
+}
+
+.wc-catalog-empty {
+  grid-column: 1 / -1;
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--wc-text-muted);
+}
+
+/* ============================================================================
+ * Expanded Container & Workstation Modals (3×3, Furnace, Blast/Smoker, Brewing)
+ * ============================================================================ */
+.wc-dispenser-grid {
+  grid-template-columns: repeat(3, 52px);
+  justify-content: center;
+}
+
+.wc-dispenser-grid .wc-slot {
+  width: 52px;
+  height: 52px;
+}
+
+.wc-workstation-host {
+  display: flex !important;
+  justify-content: center;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: var(--wc-radius-md);
+  background: rgba(24, 21, 18, 0.82);
+  border: 1px solid var(--wc-brass-border-subtle);
+}
+
+.wc-workstation-host .wc-slot {
+  width: 54px;
+  height: 54px;
+  aspect-ratio: auto;
+}
+
+.wc-workstation-slot-hint {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(181, 170, 157, 0.48);
+  text-align: center;
+  line-height: 1.15;
+  padding: 0 4px;
+  pointer-events: none;
+}
+
+.wc-workstation-pct {
+  font-family: var(--wc-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wc-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Furnace / Blast Furnace / Smoker */
+.wc-furnace-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 4px 10px;
+}
+
+.wc-furnace-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.wc-furnace-flame {
+  position: relative;
+  width: 28px;
+  height: 28px;
+}
+
+.wc-furnace-flame-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: rgba(68, 56, 46, 0.65);
+}
+
+.wc-furnace-flame-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  overflow: hidden;
+  transition: height 0.12s linear;
+}
+
+.wc-furnace-flame-fill svg {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 28px;
+  height: 28px;
+  fill: #f0882f;
+}
+
+.wc-furnace-flame.burning .wc-furnace-flame-fill svg {
+  fill: #ff9c38;
+  filter: drop-shadow(0 0 6px rgba(255, 138, 36, 0.75));
+}
+
+.wc-furnace-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.wc-furnace-arrow {
+  position: relative;
+  width: 60px;
+  height: 26px;
+}
+
+.wc-furnace-arrow-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: rgba(68, 56, 46, 0.62);
+}
+
+.wc-furnace-arrow-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  overflow: hidden;
+  transition: width 0.12s linear;
+}
+
+.wc-furnace-arrow-fill svg {
+  width: 60px;
+  height: 26px;
+  fill: var(--wc-brass-bright);
+  display: block;
+}
+
+.wc-furnace-arrow.cooking .wc-furnace-arrow-fill svg {
+  filter: drop-shadow(0 0 6px rgba(223, 154, 87, 0.65));
+}
+
+.wc-furnace-right {
+  display: flex;
+  align-items: center;
+}
+
+.wc-workstation-host .wc-furnace-output-slot {
+  width: 62px;
+  height: 62px;
+  border-color: var(--wc-brass-border);
+  box-shadow: inset 0 0 12px rgba(184, 115, 51, 0.14);
+}
+
+/* Brewing Stand */
+.wc-brewing-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 4px 8px;
+}
+
+.wc-brewing-fuel-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-right: 14px;
+  border-right: 1px solid rgba(184, 115, 51, 0.22);
+}
+
+.wc-brewing-fuel-gauge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 72px;
+}
+
+.wc-brewing-fuel-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wc-text-secondary);
+}
+
+.wc-brewing-fuel-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(16, 14, 12, 0.88);
+  border: 1px solid rgba(184, 115, 51, 0.36);
+  overflow: hidden;
+}
+
+.wc-brewing-fuel-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #d97824, #ffbe46);
+  box-shadow: 0 0 8px rgba(248, 162, 48, 0.6);
+  transition: width 0.15s ease;
+}
+
+.wc-brewing-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.wc-brewing-top {
+  display: flex;
+  justify-content: center;
+}
+
+.wc-brewing-pipes {
+  position: relative;
+  width: 184px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wc-brewing-tubes-svg {
+  width: 180px;
+  height: 38px;
+  display: block;
+}
+
+.wc-brewing-progress-indicator {
+  position: absolute;
+  right: -52px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.wc-brewing-arrow {
+  position: relative;
+  width: 10px;
+  height: 36px;
+  border-radius: 999px;
+  background: rgba(18, 16, 14, 0.85);
+  border: 1px solid rgba(184, 115, 51, 0.42);
+  overflow: hidden;
+}
+
+.wc-brewing-arrow-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0%;
+  background: linear-gradient(180deg, #6dc4b0, #df9a57);
+  transition: height 0.12s linear;
+}
+
+.wc-brewing-arrow.brewing .wc-brewing-arrow-fill {
+  box-shadow: 0 0 8px rgba(109, 196, 176, 0.65);
+}
+
+.wc-brewing-bottles {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+}
+
+.wc-brewing-bottle-center {
+  margin-top: 10px;
+}
+
+/* ============================================================================
+ * Round 1 Bugfix Polish: Overlay Z-Index, F3/Buff Offset, Dark Buff Contrast,
+ * Crafting Table / Smelting Gating, Pinned Modal Hotbar & Mobile HUD Fixes
+ * ============================================================================ */
+
+.wc-hurt-overlay,
+.wc-nausea-overlay,
+.wc-fire-overlay,
+.wc-suffocation-overlay {
+  z-index: 4;
+}
+
+.wc-status-effects {
+  transition: right 0.16s ease, top 0.16s ease;
+}
+
+/* #49-3: Offset Buff badges cleanly left of F3 right debug column (.wc-debug-col) */
+.wc-f3-open .wc-status-effects {
+  right: 382px;
+}
+
+/* #47-9: Higher contrast icon frame for dark status effects (blindness, wither, nausea) */
+.wc-effect-icon {
+  background: rgba(38, 34, 30, 0.92);
+  border-color: rgba(242, 236, 225, 0.22);
+}
+
+.wc-effect-icon svg {
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.85));
+}
+
+/* #45-2: Crafting Table & Smelting Survival Gating UI */
+.wc-craft-context-notice {
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--wc-radius-sm);
+  background: rgba(184, 115, 51, 0.12);
+  border: 1px solid var(--wc-brass-border-subtle);
+  font-size: 11px;
+  color: var(--wc-text-secondary);
+}
+
+.wc-craft-context-notice.table-connected {
+  background: rgba(126, 168, 110, 0.15);
+  border-color: rgba(126, 168, 110, 0.45);
+  color: #cfe8c5;
+}
+
+.wc-craft-context-notice.creative-mode {
+  background: rgba(226, 167, 83, 0.14);
+  border-color: rgba(226, 167, 83, 0.45);
+  color: #f3d7a4;
+}
+
+.wc-craft-item.locked {
+  opacity: 0.72;
+  border-color: rgba(184, 115, 51, 0.14);
+}
+
+.wc-craft-item.locked.selected {
+  opacity: 0.95;
+}
+
+.wc-craft-lock-tag {
+  color: #e8b06a;
+  font-weight: 600;
+}
+
+.wc-craft-lock-tag.smelting {
+  color: #e8906a;
+}
+
+.wc-craft-lock-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+  background: rgba(226, 167, 83, 0.18);
+  border: 1px solid rgba(226, 167, 83, 0.48);
+  color: #f5ce8d;
+}
+
+.wc-craft-lock-pill.smelting {
+  background: rgba(209, 102, 62, 0.2);
+  border-color: rgba(224, 122, 82, 0.55);
+  color: #f5b398;
+}
+
+.wc-craft-lock-banner {
+  padding: 6px 9px;
+  border-radius: var(--wc-radius-sm);
+  background: rgba(226, 167, 83, 0.13);
+  border: 1px solid rgba(226, 167, 83, 0.42);
+  color: #f2d097;
+  font-size: 11px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.wc-craft-lock-banner.smelting {
+  background: rgba(209, 102, 62, 0.15);
+  border-color: rgba(224, 122, 82, 0.48);
+  color: #f4b79e;
+}
+
+/* #45-10: Pinned Hotbar Tray in Inventory Modal (always visible on 960×540 without scrolling) */
+.wc-modal-hotbar-section {
+  flex-shrink: 0;
+  padding: 10px 16px 12px;
+  background: rgba(24, 21, 18, 0.92);
+  border-top: 1px solid var(--wc-brass-border-subtle);
+}
+
+@media (max-height: 640px) {
+  .wc-inventory-panel {
+    max-height: 94vh;
+  }
+
+  .wc-inventory-header {
+    padding: 8px 14px;
+  }
+
+  .wc-inventory-body {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .wc-equip-bar {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .wc-armor-panel {
+    padding: 6px 9px;
+    gap: 5px;
+  }
+
+  .wc-armor-slots {
+    grid-template-columns: repeat(4, 44px);
+    gap: 5px;
+  }
+
+  .wc-armor-slot {
+    width: 44px;
+    height: 44px;
+  }
+
+  .wc-inv-grid {
+    gap: 4px;
+  }
+
+  .wc-inv-grid .wc-slot {
+    max-height: 48px;
+  }
+
+  .wc-modal-hotbar-section {
+    padding: 7px 14px 8px;
+  }
+
+  .wc-inventory-footer {
+    padding: 6px 14px;
+  }
+
+  .wc-crafting-split {
+    height: min(210px, 38vh);
+    min-height: 160px;
+  }
+
+  .wc-catalog-grid {
+    max-height: 185px;
+  }
+}
+
+/* Mobile Responsive Adjustments for Phase 5 HUD & Modals (#49-4 Portrait 390×844) */
+@media (max-width: 760px) {
+  .wc-hotbar-wrap {
+    bottom: 10px;
+    gap: 5px;
+  }
+
+  .wc-vitals-bar {
+    width: 356px;
+    gap: 8px;
+    padding: 0 2px;
+  }
+
+  .wc-vital-icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .wc-vitals-row {
+    gap: 1px;
+    min-height: 13px;
+  }
+
+  /* Move mobile top action pills cleanly below top-left HUD badges (t: 14..43) */
+  .wc-touch-top-actions {
+    top: 48px;
+    right: 12px;
+    gap: 5px;
+  }
+
+  .wc-touch-pill {
+    padding: 5px 9px;
+    font-size: 11px;
+  }
+
+  /* Place status effects stack below mobile top action pills (t: 48..75) */
+  .wc-status-effects {
+    top: 84px;
+    right: 10px;
+    gap: 4px;
+  }
+
+  .wc-f3-open .wc-status-effects {
+    right: 10px;
+  }
+
+  .wc-effect-badge {
+    min-width: 112px;
+    padding: 4px 8px 6px 6px;
+  }
+
+  /* Raise stick & action buttons cleanly above hotbar + survival vitals bar */
+  .wc-touch-stick-zone {
+    left: 14px;
+    bottom: 128px;
+    width: 106px;
+    height: 106px;
+  }
+
+  .wc-touch-actions {
+    right: 14px;
+    bottom: 128px;
+    grid-template-columns: repeat(2, 54px);
+    gap: 8px;
+  }
+
+  .wc-armor-slots {
+    grid-template-columns: repeat(4, 46px);
+  }
+
+  .wc-armor-slot {
+    width: 46px;
+    height: 46px;
+  }
+
+  .wc-brewing-layout {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .wc-brewing-fuel-col {
+    flex-direction: row;
+    padding-right: 0;
+    padding-bottom: 10px;
+    border-right: none;
+    border-bottom: 1px solid rgba(184, 115, 51, 0.22);
+  }
+
+  .wc-brewing-progress-indicator {
+    right: -34px;
+  }
+}
+
+/* Mobile Short Landscape Adjustments (#49-4 Landscape 844×390) */
+@media (max-height: 500px) {
+  .wc-hotbar-wrap {
+    bottom: 8px;
+    gap: 4px;
+  }
+
+  .wc-hotbar-hints {
+    display: none;
+  }
+
+  .wc-status-effects,
+  .wc-f3-open .wc-status-effects {
+    top: 48px;
+    left: 14px;
+    right: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+    max-width: 55vw;
+    gap: 5px;
+    max-height: 108px;
+  }
+
+  .wc-effect-badge {
+    min-width: 104px;
+    padding: 4px 8px 6px 6px;
+    gap: 6px;
+  }
+
+  .wc-touch-stick-zone {
+    left: 16px;
+    bottom: 84px;
+    width: 104px;
+    height: 104px;
+  }
+
+  .wc-touch-actions {
+    right: 16px;
+    bottom: 84px;
     grid-template-columns: repeat(2, 54px);
     gap: 8px;
   }

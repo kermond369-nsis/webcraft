@@ -19,24 +19,34 @@ export interface RaycastHit {
 
 export type BlockGetter = (x: number, y: number, z: number) => BlockId;
 
+export interface RaycastOptions {
+  /** When true, also hits `WATER` and `LAVA` fluid blocks (source blocks when `getMeta` is provided). */
+  includeFluids?: boolean;
+  /** Optional metadata getter used with `includeFluids` to match source blocks (`(meta & 0x0f) === 0`). */
+  getMeta?: (x: number, y: number, z: number) => number;
+}
+
 /**
  * Exact Amanatides & Woo 3D DDA voxel raycaster.
  *
  * Traverses integer voxel boundaries along a ray from `origin` in `direction`
- * up to `maxDistance` blocks, skipping non-selectable blocks (e.g. Air, Water),
- * and reporting the exact fractional `hitPoint` for sub-block placement (slabs/stairs).
+ * up to `maxDistance` blocks, skipping non-selectable blocks (e.g. Air, Water unless
+ * `options.includeFluids` is enabled), and reporting the exact fractional `hitPoint`
+ * for sub-block placement (slabs/stairs).
  *
  * @param origin Ray origin in world coordinates (typically player eye position).
  * @param direction Ray direction vector (normalized internally).
  * @param getBlock Sampler returning the BlockId at integer world coordinates.
  * @param maxDistance Maximum reach distance in blocks (default 6.0).
- * @returns RaycastHit describing the first selectable voxel hit, or null.
+ * @param options Optional fluid-inclusion and metadata options.
+ * @returns RaycastHit describing the first hit voxel, or null.
  */
 export function raycastVoxel(
   origin: Vec3,
   direction: Vec3,
   getBlock: BlockGetter,
   maxDistance = 6.0,
+  options?: RaycastOptions,
 ): RaycastHit | null {
   let [dx, dy, dz] = direction;
   const len = Math.hypot(dx, dy, dz);
@@ -47,6 +57,17 @@ export function raycastVoxel(
   dy /= len;
   dz /= len;
 
+  const includeFluids = options?.includeFluids === true;
+  const getMeta = options?.getMeta;
+
+  const matchesTarget = (blockId: BlockId, x: number, y: number, z: number): boolean => {
+    if (isSelectable(blockId)) return true;
+    if (includeFluids && (blockId === BlockId.WATER || blockId === BlockId.LAVA)) {
+      return !getMeta || (getMeta(x, y, z) & 0x0f) === 0;
+    }
+    return false;
+  };
+
   const [ox, oy, oz] = origin;
 
   // Current integer voxel coordinates
@@ -54,9 +75,9 @@ export function raycastVoxel(
   let vy = Math.floor(oy);
   let vz = Math.floor(oz);
 
-  // Check if the ray starts inside a selectable voxel (e.g. standing inside a torch)
+  // Check if the ray starts inside a target voxel (e.g. standing inside a torch or fluid source when scooping)
   const startBlock = getBlock(vx, vy, vz);
-  if (isSelectable(startBlock)) {
+  if (matchesTarget(startBlock, vx, vy, vz)) {
     return {
       hit: true,
       blockPos: [vx, vy, vz],
@@ -146,7 +167,7 @@ export function raycastVoxel(
     }
 
     const blockId = getBlock(vx, vy, vz);
-    if (isSelectable(blockId)) {
+    if (matchesTarget(blockId, vx, vy, vz)) {
       return {
         hit: true,
         blockPos: [vx, vy, vz],
@@ -177,7 +198,8 @@ export class Raycaster {
     direction: Vec3,
     getBlock: BlockGetter,
     maxDistance = this.maxDistance,
+    options?: RaycastOptions,
   ): RaycastHit | null {
-    return raycastVoxel(origin, direction, getBlock, maxDistance);
+    return raycastVoxel(origin, direction, getBlock, maxDistance, options);
   }
 }

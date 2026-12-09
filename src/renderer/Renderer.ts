@@ -23,6 +23,12 @@ export interface RendererOptions {
 export class Renderer {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
+  /** Dedicated transparent overlay scene rendered with fresh depth after the world (first-person viewmodel). */
+  readonly overlayScene: THREE.Scene;
+  /** Dedicated viewmodel perspective camera (fixed origin, near=0.02, far=12, independent of Spyglass FOV). */
+  readonly overlayCamera: THREE.PerspectiveCamera;
+  /** Controls whether the second-pass overlay scene renders on top of the world. */
+  overlayVisible = true;
   renderer: THREE.WebGPURenderer;
   backendName: 'WebGPU' | 'WebGL2' = 'WebGL2';
 
@@ -52,6 +58,18 @@ export class Renderer {
     );
     // Standard FPS camera rotation order (yaw around Y, then pitch around local X)
     this.camera.rotation.order = 'YXZ';
+
+    this.overlayScene = new THREE.Scene();
+    this.overlayScene.background = null;
+    this.overlayScene.fog = null;
+
+    this.overlayCamera = new THREE.PerspectiveCamera(
+      70,
+      width / Math.max(1, height),
+      0.02,
+      12,
+    );
+    this.overlayCamera.rotation.order = 'YXZ';
 
     this.renderer = this.createWebGPURenderer(this.forceWebGL);
     this.onWindowResize = () => this.resize();
@@ -141,8 +159,12 @@ export class Renderer {
     const width = Math.max(1, Math.floor(explicitWidth ?? measured.width));
     const height = Math.max(1, Math.floor(explicitHeight ?? measured.height));
 
-    this.camera.aspect = width / height;
+    const aspect = width / height;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+
+    this.overlayCamera.aspect = aspect;
+    this.overlayCamera.updateProjectionMatrix();
 
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
@@ -174,11 +196,35 @@ export class Renderer {
     }
   }
 
-  /** Renders a single frame of the scene from the active camera. */
+  /** Toggles rendering of the second-pass viewmodel overlay scene. */
+  setOverlayVisible(visible: boolean): void {
+    this.overlayVisible = visible;
+  }
+
+  /** Updates the overlay camera vertical FOV in degrees (clamped 30..100). */
+  setOverlayFov(fov: number): void {
+    const clamped = Math.max(30, Math.min(100, fov));
+    if (Math.abs(this.overlayCamera.fov - clamped) > 0.001) {
+      this.overlayCamera.fov = clamped;
+      this.overlayCamera.updateProjectionMatrix();
+    }
+  }
+
+  /** Renders the main world scene, followed by the depth-cleared viewmodel overlay pass when active. */
   render(): void {
     if (!this.initialized || this.disposed) return;
     this.renderer.info.reset();
+    this.renderer.autoClear = true;
+    this.renderer.autoClearColor = true;
+    this.renderer.autoClearDepth = true;
     this.renderer.render(this.scene, this.camera);
+
+    if (this.overlayVisible && this.overlayScene.children.length > 0) {
+      this.renderer.autoClearColor = false;
+      this.renderer.autoClearDepth = true;
+      this.renderer.render(this.overlayScene, this.overlayCamera);
+      this.renderer.autoClearColor = true;
+    }
   }
 
   /** Returns live per-frame telemetry for DebugOverlay (F3). */

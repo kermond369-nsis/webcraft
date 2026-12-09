@@ -5,6 +5,8 @@ import {
   TEXTURE_COUNT,
   TextureId,
 } from '../voxel/BlockRegistry';
+import { paintExtraBlockTextures } from './textures/ExtraBlockTextures';
+import { drawExtraItemIcon } from './textures/ExtraItemIcons';
 
 /** Procedural texture resolution per tile ("Artisanal Geo-Craft" 32×32 style). */
 export const TILE_SIZE = 32;
@@ -12,14 +14,16 @@ export const TILE_SIZE = 32;
 /** Isometric HUD icon canvas resolution in pixels. */
 export const ICON_SIZE = 48;
 
-type RGB = [number, number, number];
-type RGBA = [number, number, number, number];
+export type RGB = [number, number, number];
+export type RGBA = [number, number, number, number];
 
 export interface TextureAtlasResult {
   /** GPU 2D Texture Array (32×32×TEXTURE_COUNT, RGBA, sRGB, RepeatWrapping, mipmapped). */
   textureArray: THREE.DataArrayTexture;
   /** Individual 32×32 procedural canvases indexed by TextureId (y=0 is top). */
   tileCanvases: HTMLCanvasElement[];
+  /** Individual 48×48 procedural/isometric icon canvases keyed by BlockId (for 3D item entities & held viewmodels). */
+  iconCanvases: Map<BlockId, HTMLCanvasElement>;
   /** Crisp 48×48 3D isometric miniature block icon data URLs for HUD hotbar & inventory. */
   iconDataUrls: Map<BlockId, string>;
   /** Representative sRGB hex color per BlockId (used by EffectsRenderer particle bursts). */
@@ -32,23 +36,23 @@ export interface TextureAtlasResult {
 // Deterministic tileable noise & pixel painting helpers
 // ---------------------------------------------------------------------------
 
-function hash2i(x: number, y: number, seed: number): number {
+export function hash2i(x: number, y: number, seed: number): number {
   let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h = h ^ (h >>> 16);
   return (h >>> 0) / 4294967295;
 }
 
-function wrapMod(n: number, m: number): number {
+export function wrapMod(n: number, m: number): number {
   return ((n % m) + m) % m;
 }
 
-function smoothstep(t: number): number {
+export function smoothstep(t: number): number {
   return t * t * (3 - 2 * t);
 }
 
 /** Seamlessly tileable 2D value noise over a [0, period) × [0, period) grid. */
-function tileNoise(x: number, y: number, period: number, seed: number): number {
+export function tileNoise(x: number, y: number, period: number, seed: number): number {
   const gx = (x / TILE_SIZE) * period;
   const gy = (y / TILE_SIZE) * period;
   const x0 = Math.floor(gx);
@@ -72,7 +76,7 @@ function tileNoise(x: number, y: number, period: number, seed: number): number {
 }
 
 /** Multi-octave tileable fractal noise in [0, 1]. */
-function tileFbm(x: number, y: number, basePeriod: number, octaves: number, seed: number): number {
+export function tileFbm(x: number, y: number, basePeriod: number, octaves: number, seed: number): number {
   let sum = 0;
   let amp = 1;
   let norm = 0;
@@ -86,15 +90,15 @@ function tileFbm(x: number, y: number, basePeriod: number, octaves: number, seed
   return sum / norm;
 }
 
-function clampByte(v: number): number {
+export function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
 }
 
-function hexRgb(hex: number): RGB {
+export function hexRgb(hex: number): RGB {
   return [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff];
 }
 
-function lerpRgb(a: RGB, b: RGB, t: number): RGB {
+export function lerpRgb(a: RGB, b: RGB, t: number): RGB {
   const c = t < 0 ? 0 : t > 1 ? 1 : t;
   return [
     a[0] + (b[0] - a[0]) * c,
@@ -103,12 +107,12 @@ function lerpRgb(a: RGB, b: RGB, t: number): RGB {
   ];
 }
 
-function scaleRgb(c: RGB, f: number): RGB {
+export function scaleRgb(c: RGB, f: number): RGB {
   return [c[0] * f, c[1] * f, c[2] * f];
 }
 
 /** Lightweight 32×32 RGBA pixel buffer that commits cleanly onto a Canvas2D. */
-class PixelSurface {
+export class PixelSurface {
   readonly data = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
 
   set(x: number, y: number, r: number, g: number, b: number, a = 255): void {
@@ -3975,13 +3979,14 @@ function drawCaveItemIcon(ctx: CanvasRenderingContext2D, blockId: BlockId): bool
 }
 
 /**
- * Renders a crisp 48×48 3D isometric / miniature item icon for any BlockId using its
- * actual procedural 32×32 face textures (including Waxed badges, Copper tools & Phase 4 Cave icons).
+ * Renders a crisp 48×48 3D isometric / miniature item icon canvas for any BlockId using its
+ * actual procedural 32×32 face textures (including Waxed badges, Copper tools, Phase 4 Cave icons,
+ * and all expanded MC 1.17 blocks, tools, armor, foods, and potions).
  */
-export function renderIsometricBlockIcon(
+export function renderIsometricBlockIconCanvas(
   blockId: BlockId,
   tileCanvases: HTMLCanvasElement[],
-): string {
+): HTMLCanvasElement {
   const def = BLOCK_DEFS[blockId];
   const canvas = document.createElement('canvas');
   canvas.width = ICON_SIZE;
@@ -3990,22 +3995,31 @@ export function renderIsometricBlockIcon(
   ctx.imageSmoothingEnabled = false;
 
   if (!def || blockId === BlockId.AIR) {
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
-  // 0) Phase 3 Copper & Phase 4 Caves Item-Only Icons
-  if (drawCopperItemIcon(ctx, blockId) || drawCaveItemIcon(ctx, blockId)) {
-    return canvas.toDataURL('image/png');
+  // 0) Phase 3 Copper, Phase 4 Caves, and Wave 1 Expanded Item-Only Icons (100..110, 256..435)
+  if (
+    drawCopperItemIcon(ctx, blockId) ||
+    drawCaveItemIcon(ctx, blockId) ||
+    drawExtraItemIcon(ctx, blockId)
+  ) {
+    return canvas;
   }
 
-  // 1) Torches (regular warm lantern torch & redstone crimson crystal torch)
+  // 1) Torches (regular warm lantern torch, redstone crimson torch & soul cyan torch)
   if (def.shape === 'torch') {
     const isRedstone = blockId === BlockId.REDSTONE_TORCH;
+    const isSoul = blockId === BlockId.SOUL_TORCH;
     const grad = ctx.createRadialGradient(24, 14, 2, 24, 14, 16);
     if (isRedstone) {
       grad.addColorStop(0, 'rgba(255, 92, 58, 0.92)');
       grad.addColorStop(0.5, 'rgba(220, 32, 28, 0.38)');
       grad.addColorStop(1, 'rgba(220, 32, 28, 0.0)');
+    } else if (isSoul) {
+      grad.addColorStop(0, 'rgba(130, 248, 255, 0.92)');
+      grad.addColorStop(0.5, 'rgba(28, 198, 224, 0.38)');
+      grad.addColorStop(1, 'rgba(28, 198, 224, 0.0)');
     } else {
       grad.addColorStop(0, 'rgba(255, 232, 130, 0.88)');
       grad.addColorStop(0.5, 'rgba(245, 148, 42, 0.35)');
@@ -4014,27 +4028,27 @@ export function renderIsometricBlockIcon(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, ICON_SIZE, ICON_SIZE);
 
-    ctx.fillStyle = isRedstone ? '#6d4527' : '#8b5c34';
+    ctx.fillStyle = isSoul ? '#5e3e26' : isRedstone ? '#6d4527' : '#8b5c34';
     ctx.fillRect(20, 21, 4, 21);
-    ctx.fillStyle = isRedstone ? '#472b16' : '#5a391e';
+    ctx.fillStyle = isSoul ? '#3a2618' : isRedstone ? '#472b16' : '#5a391e';
     ctx.fillRect(24, 21, 4, 21);
-    ctx.fillStyle = '#362011';
+    ctx.fillStyle = '#29190e';
     ctx.fillRect(20, 39, 8, 3);
 
-    // Brushed-brass sconce collar
-    ctx.fillStyle = '#e5bc62';
+    // Brushed-brass or dark wrought-iron sconce collar
+    ctx.fillStyle = isSoul ? '#8894a6' : '#e5bc62';
     ctx.fillRect(18, 18, 6, 4);
-    ctx.fillStyle = '#9c6e29';
+    ctx.fillStyle = isSoul ? '#48505e' : '#9c6e29';
     ctx.fillRect(24, 18, 6, 4);
 
-    // Sculpted glowing flame / crimson crystal head
-    ctx.fillStyle = isRedstone ? '#b81818' : '#eb771e';
+    // Sculpted glowing flame / crimson crystal / cyan soul-flame head
+    ctx.fillStyle = isSoul ? '#128fa6' : isRedstone ? '#b81818' : '#eb771e';
     ctx.fillRect(19, 10, 10, 8);
-    ctx.fillStyle = isRedstone ? '#ff4a26' : '#ffc947';
+    ctx.fillStyle = isSoul ? '#3ae6f2' : isRedstone ? '#ff4a26' : '#ffc947';
     ctx.fillRect(20, 8, 8, 9);
-    ctx.fillStyle = isRedstone ? '#fff2d2' : '#fff9d6';
+    ctx.fillStyle = isSoul ? '#e8ffff' : isRedstone ? '#fff2d2' : '#fff9d6';
     ctx.fillRect(22, 9, 4, 6);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 1b) Lightning Rod — Twin-Coil Brass/Copper Induction Spire icon
@@ -4076,7 +4090,7 @@ export function renderIsometricBlockIcon(
     ctx.fillRect(19, 6, 10, 6);
     ctx.fillStyle = '#ffe0bf';
     ctx.fillRect(20, 7, 4, 3);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 1c) Phase 4 Amethyst Buds & Cluster — distinct growing faceted crystal crown silhouettes
@@ -4137,7 +4151,7 @@ export function renderIsometricBlockIcon(
       ctx.fillRect(37, 10, 1, 1);
       ctx.fillRect(9, 12, 1, 1);
     }
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 1d) Phase 4 Cave Vines — draping artisanal moss tendrils with glowing golden berries
@@ -4150,7 +4164,7 @@ export function renderIsometricBlockIcon(
 
     const vineTex = tileCanvases[TextureId.CAVE_VINES_LIT];
     ctx.drawImage(vineTex, 0, 0, TILE_SIZE, TILE_SIZE, 4, 2, 40, 44);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 1e) Phase 4 Pointed Dripstone — sculpted fluted tapered stalactite cone + cyan water drop
@@ -4217,7 +4231,7 @@ export function renderIsometricBlockIcon(
     ctx.fillStyle = '#c8f8ff';
     ctx.fillRect(22.5, 42, 1.5, 1.5);
     ctx.restore();
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 1f) Phase 4 Candles — artisanal pair of dipped wax cylinders with drips, wicks & warm glow
@@ -4275,7 +4289,7 @@ export function renderIsometricBlockIcon(
     // Taller back-left primary candle + shorter front-right companion candle
     drawWaxStick(14, 18, 10, 23, true);
     drawWaxStick(26, 25, 9, 17, true);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 2) Redstone Dust — glowing crystalline ruby-vermilion powder mound
@@ -4303,7 +4317,7 @@ export function renderIsometricBlockIcon(
       ctx.fillStyle = col;
       ctx.fillRect(x, y, rw, rh);
     }
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 3) Lever — quarry-slate base plinth + angled oak/brass handle with red-enamel knob
@@ -4334,21 +4348,21 @@ export function renderIsometricBlockIcon(
     ctx.fillStyle = '#ff7d5e';
     ctx.fillRect(28, 9, 3, 3);
     ctx.restore();
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 4) Buttons (compact beveled stone/oak push-button)
   if (def.shape === 'button') {
     const tex = tileCanvases[def.textures.top];
     drawIsoBox(ctx, tex, shadeCanvas(tex, 0.82), shadeCanvas(tex, 0.62), 0.28, 0.62, 4);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 5) Pressure Plate (wide thin beveled stone slab)
   if (def.shape === 'plate') {
     const tex = tileCanvases[def.textures.top];
     drawIsoBox(ctx, tex, shadeCanvas(tex, 0.82), shadeCanvas(tex, 0.62), 0.16, 0.94, 8);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 6) Repeater & Comparator (low isometric slate-and-brass circuit wafer + glowing crystal pins)
@@ -4373,7 +4387,7 @@ export function renderIsometricBlockIcon(
       drawPin(24, 27, true);
       drawPin(31, 18, false);
     }
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 7) Doors (tall miniature 2-panel door showing BOTH top window panel & bottom latch panel)
@@ -4387,14 +4401,14 @@ export function renderIsometricBlockIcon(
     ctx.strokeStyle = 'rgba(20, 18, 16, 0.45)';
     ctx.lineWidth = 1;
     ctx.strokeRect(13.5, 5.5, 18, 37);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 8) Trapdoor (flat isometric riveted iron grate hatch)
   if (def.shape === 'trapdoor') {
     const tex = tileCanvases[def.textures.top];
     drawIsoBox(ctx, tex, shadeCanvas(tex, 0.8), shadeCanvas(tex, 0.6), 0.22, 0.94, 7);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
   // 9) Hopper (3D isometric cast-iron funnel silhouette: wide top + tapered middle + bottom spout)
@@ -4406,25 +4420,308 @@ export function renderIsometricBlockIcon(
     drawIsoBox(ctx, sideTex, lSide, rSide, 0.34, 0.28, 14);
     drawIsoBox(ctx, sideTex, lSide, rSide, 0.38, 0.56, 5);
     drawIsoBox(ctx, topTex, lSide, rSide, 0.32, 0.92, -6);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
-  // 10) Half-Height Slab Isometric Icon (Cut Copper Slabs across all 4 oxidation stages + Waxed)
+  // 10) Half-Height Slab Isometric Icon (Cut Copper Slabs, Stone/Wood Slabs, Stonecutter, Enchanting Table)
   if (def.shape === 'slab') {
     const topTex = tileCanvases[def.textures.top];
     const sideTex = tileCanvases[def.textures.side];
     drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.84), shadeCanvas(sideTex, 0.64), 0.5, 1.0, 4);
+    if (blockId === BlockId.STONECUTTER) {
+      // Spinning toothed steel masonry sawblade rising from top slot
+      ctx.fillStyle = '#5c6473';
+      ctx.beginPath();
+      ctx.arc(24, 21, 9, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#dce4f0';
+      ctx.beginPath();
+      ctx.arc(24, 21, 7, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#2d323b';
+      ctx.fillRect(22, 18, 4, 3);
+    } else if (blockId === BlockId.ENCHANTING_TABLE) {
+      // Hovering open crimson-and-gold enchanted spellbook above altar
+      ctx.fillStyle = '#8c1a24';
+      ctx.fillRect(16, 11, 16, 9);
+      ctx.fillStyle = '#f5ecd4';
+      ctx.fillRect(17, 10, 6, 8);
+      ctx.fillRect(25, 10, 6, 8);
+      ctx.fillStyle = '#e8c050';
+      ctx.fillRect(23, 11, 2, 8);
+    }
     if (def.waxed) drawWaxedBadge(ctx);
-    return canvas.toDataURL('image/png');
+    return canvas;
   }
 
-  // 11) L-Shaped Stair Isometric Icon (Cut Copper Stairs across all 4 oxidation stages + Waxed)
+  // 11) L-Shaped Stair Isometric Icon (Cut Copper, Oak, Cobblestone, Stone Brick & Deepslate Brick Stairs)
   if (def.shape === 'stair') {
     const topTex = tileCanvases[def.textures.top];
     const sideTex = tileCanvases[def.textures.side];
     drawIsoStair(ctx, topTex, shadeCanvas(sideTex, 0.84), shadeCanvas(sideTex, 0.64));
     if (def.waxed) drawWaxedBadge(ctx);
-    return canvas.toDataURL('image/png');
+    return canvas;
+  }
+
+  // 11b) Cross Cutout Flora, Crops, Saplings, Cobweb & Glow Lichen
+  if (def.shape === 'cross' || def.shape === 'lichen') {
+    const tex = tileCanvases[def.textures.side];
+    ctx.drawImage(tex, 0, 0, TILE_SIZE, TILE_SIZE, 4, 4, 40, 40);
+    return canvas;
+  }
+
+  // 11c) Blazing Fire Icon
+  if (def.shape === 'fire') {
+    const tex = tileCanvases[TextureId.FIRE];
+    ctx.drawImage(tex, 0, 0, TILE_SIZE, TILE_SIZE, 4, 4, 40, 40);
+    return canvas;
+  }
+
+  // 11d) Rails (Normal, Powered, Detector, Activator)
+  if (def.shape === 'rail') {
+    const texId = blockId === BlockId.POWERED_RAIL ? TextureId.POWERED_RAIL_ON : def.textures.top;
+    const tex = tileCanvases[texId];
+    ctx.drawImage(tex, 0, 0, TILE_SIZE, TILE_SIZE, 5, 5, 38, 38);
+    return canvas;
+  }
+
+  // 11e) Ladder
+  if (def.shape === 'ladder') {
+    const tex = tileCanvases[TextureId.LADDER];
+    ctx.drawImage(tex, 0, 0, TILE_SIZE, TILE_SIZE, 5, 3, 38, 42);
+    return canvas;
+  }
+
+  // 11f) Panes & Iron Bars
+  if (def.shape === 'pane') {
+    const tex = tileCanvases[def.textures.side];
+    ctx.fillStyle = blockId === BlockId.IRON_BARS ? '#282d36' : 'rgba(130, 175, 200, 0.5)';
+    ctx.fillRect(36, 6, 3, 36);
+    ctx.drawImage(tex, 0, 0, TILE_SIZE, TILE_SIZE, 8, 6, 28, 36);
+    return canvas;
+  }
+
+  // 11g) Oak Fence & Fence Gate
+  if (def.shape === 'fence' || def.shape === 'fence_gate') {
+    const plank = tileCanvases[def.textures.side];
+    const isGate = def.shape === 'fence_gate';
+    // Horizontal cross-rails
+    ctx.drawImage(plank, 0, 0, TILE_SIZE, 8, 8, 15, 32, 6);
+    ctx.drawImage(plank, 0, 16, TILE_SIZE, 8, 8, 28, 32, 6);
+    // Vertical posts
+    ctx.drawImage(plank, 0, 0, 8, TILE_SIZE, isGate ? 7 : 10, 7, 7, 35);
+    ctx.drawImage(plank, 0, 0, 8, TILE_SIZE, isGate ? 34 : 31, 7, 7, 35);
+    if (isGate) {
+      // Center gate stiles
+      ctx.drawImage(plank, 8, 0, 8, TILE_SIZE, 19, 13, 4, 23);
+      ctx.drawImage(plank, 16, 0, 8, TILE_SIZE, 25, 13, 4, 23);
+    }
+    ctx.strokeStyle = 'rgba(42, 24, 10, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(isGate ? 7.5 : 10.5, 7.5, 6, 34);
+    ctx.strokeRect(isGate ? 34.5 : 31.5, 7.5, 6, 34);
+    return canvas;
+  }
+
+  // 11h) Lantern & Soul Lantern
+  if (def.shape === 'lantern') {
+    const soul = blockId === BlockId.SOUL_LANTERN;
+    // Hanging iron ring & chain link
+    ctx.strokeStyle = '#3c4452';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(24, 9, 4, 0, Math.PI * 2);
+    ctx.stroke();
+    // Iron cap
+    ctx.fillStyle = '#242933';
+    ctx.fillRect(15, 13, 18, 4);
+    ctx.fillStyle = '#5c6678';
+    ctx.fillRect(17, 13, 14, 2);
+    // Lantern glass chamber
+    ctx.fillStyle = '#242933';
+    ctx.fillRect(13, 17, 22, 21);
+    ctx.fillStyle = soul ? '#1898b0' : '#e0801e';
+    ctx.fillRect(16, 19, 16, 16);
+    ctx.fillStyle = soul ? '#4ce8f5' : '#ffd248';
+    ctx.fillRect(18, 21, 12, 12);
+    ctx.fillStyle = soul ? '#dcffff' : '#fffce0';
+    ctx.fillRect(21, 23, 6, 8);
+    // Center iron mullion & base
+    ctx.fillStyle = '#363d4a';
+    ctx.fillRect(23, 17, 2, 20);
+    ctx.fillStyle = '#1d2129';
+    ctx.fillRect(12, 37, 24, 4);
+    return canvas;
+  }
+
+  // 11i) Red Bed
+  if (def.shape === 'bed') {
+    const topTex = tileCanvases[TextureId.RED_BED_TOP];
+    const sideTex = tileCanvases[TextureId.RED_BED_HEAD];
+    // Bed legs
+    ctx.fillStyle = '#6e4722';
+    ctx.fillRect(10, 31, 4, 9);
+    ctx.fillRect(34, 31, 4, 9);
+    ctx.fillRect(22, 35, 4, 7);
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.86), shadeCanvas(sideTex, 0.68), 0.42, 0.96, 4);
+    return canvas;
+  }
+
+  // 11j) Campfire
+  if (def.shape === 'campfire') {
+    const logTex = tileCanvases[TextureId.CAMPFIRE_LOG];
+    const fireTex = tileCanvases[TextureId.CAMPFIRE_FIRE];
+    drawIsoBox(ctx, logTex, shadeCanvas(logTex, 0.8), shadeCanvas(logTex, 0.6), 0.28, 0.96, 10);
+    ctx.drawImage(fireTex, 0, 0, TILE_SIZE, TILE_SIZE, 8, 3, 32, 30);
+    return canvas;
+  }
+
+  // 11k) Cauldron & Composter
+  if (def.shape === 'cauldron' || def.shape === 'composter') {
+    const topTex = tileCanvases[def.textures.top];
+    const sideTex = tileCanvases[def.textures.side];
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.86), shadeCanvas(sideTex, 0.64), 0.92, 0.96, 1);
+    return canvas;
+  }
+
+  // 11l) Lectern
+  if (def.shape === 'lectern') {
+    const topTex = tileCanvases[TextureId.LECTERN_TOP];
+    const sideTex = tileCanvases[TextureId.LECTERN_SIDE];
+    const lSide = shadeCanvas(sideTex, 0.84);
+    const rSide = shadeCanvas(sideTex, 0.64);
+    drawIsoBox(ctx, sideTex, lSide, rSide, 0.22, 0.88, 12);
+    drawIsoBox(ctx, sideTex, lSide, rSide, 0.62, 0.44, 4);
+    drawIsoBox(ctx, topTex, lSide, rSide, 0.24, 0.96, -8);
+    return canvas;
+  }
+
+  // 11m) Anvil
+  if (def.shape === 'anvil') {
+    const tex = tileCanvases[TextureId.ANVIL];
+    const lSide = shadeCanvas(tex, 0.88);
+    const rSide = shadeCanvas(tex, 0.62);
+    drawIsoBox(ctx, tex, lSide, rSide, 0.26, 0.82, 12);
+    drawIsoBox(ctx, tex, lSide, rSide, 0.36, 0.44, 3);
+    drawIsoBox(ctx, tex, lSide, rSide, 0.42, 0.96, -7);
+    return canvas;
+  }
+
+  // 11n) Brewing Stand
+  if (def.shape === 'brewing_stand') {
+    // Stone plinth pads
+    ctx.fillStyle = '#484f5c';
+    ctx.fillRect(8, 36, 32, 6);
+    ctx.fillStyle = '#7c8594';
+    ctx.fillRect(10, 35, 28, 4);
+    // Glowing golden Blaze Rod central pillar
+    ctx.fillStyle = '#9c5210';
+    ctx.fillRect(21, 8, 6, 29);
+    ctx.fillStyle = '#f5b828';
+    ctx.fillRect(22, 9, 4, 27);
+    ctx.fillStyle = '#fff5b8';
+    ctx.fillRect(23, 10, 2, 24);
+    // Curved brass potion-holding arms
+    ctx.fillStyle = '#b88630';
+    ctx.fillRect(11, 14, 11, 3);
+    ctx.fillRect(26, 17, 11, 3);
+    ctx.fillRect(11, 17, 3, 7);
+    ctx.fillRect(34, 20, 3, 7);
+    // Miniature hanging flasks
+    ctx.fillStyle = '#48a4f0';
+    ctx.fillRect(9, 25, 7, 8);
+    ctx.fillStyle = '#f24452';
+    ctx.fillRect(32, 27, 7, 8);
+    return canvas;
+  }
+
+  // 11o) Daylight Detector
+  if (def.shape === 'daylight') {
+    const topTex = tileCanvases[TextureId.DAYLIGHT_TOP];
+    const sideTex = tileCanvases[TextureId.DAYLIGHT_SIDE];
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.84), shadeCanvas(sideTex, 0.64), 0.38, 1.0, 6);
+    return canvas;
+  }
+
+  // 11p) Farmland
+  if (def.shape === 'farmland') {
+    const topTex = tileCanvases[TextureId.FARMLAND_DRY];
+    const sideTex = tileCanvases[TextureId.DIRT];
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.84), shadeCanvas(sideTex, 0.64), 0.92, 1.0, 1);
+    return canvas;
+  }
+
+  // 11q) Big Dripleaf
+  if (def.shape === 'dripleaf') {
+    const topTex = tileCanvases[TextureId.BIG_DRIPLEAF_TOP];
+    const stemTex = tileCanvases[TextureId.BIG_DRIPLEAF_STEM];
+    drawIsoBox(ctx, stemTex, shadeCanvas(stemTex, 0.84), shadeCanvas(stemTex, 0.64), 0.72, 0.24, 6);
+    drawIsoBox(ctx, topTex, shadeCanvas(topTex, 0.78), shadeCanvas(topTex, 0.58), 0.16, 0.96, -9);
+    return canvas;
+  }
+
+  // 11r) Azalea & Flowering Azalea Bush
+  if (def.shape === 'azalea') {
+    const topTex = tileCanvases[def.textures.top];
+    const sideTex = tileCanvases[def.textures.side];
+    ctx.fillStyle = '#5e3c22';
+    ctx.fillRect(21, 30, 6, 12);
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.86), shadeCanvas(sideTex, 0.66), 0.68, 0.92, -3);
+    return canvas;
+  }
+
+  // 11s) Tripwire Hook & Tripwire
+  if (def.shape === 'tripwire_hook') {
+    ctx.fillStyle = '#5c3a1d';
+    ctx.fillRect(16, 8, 16, 20);
+    ctx.fillStyle = '#a87442';
+    ctx.fillRect(18, 10, 12, 16);
+    ctx.strokeStyle = '#6c7585';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(24, 16);
+    ctx.lineTo(24, 30);
+    ctx.stroke();
+    ctx.strokeStyle = '#dce4f0';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(24, 34, 6, 0, Math.PI * 2);
+    ctx.stroke();
+    return canvas;
+  }
+  if (def.shape === 'tripwire') {
+    ctx.strokeStyle = '#9aa4b2';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(7, 36);
+    ctx.lineTo(41, 12);
+    ctx.stroke();
+    ctx.strokeStyle = '#f5faff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(7, 36);
+    ctx.lineTo(41, 12);
+    ctx.stroke();
+    return canvas;
+  }
+
+  // 11t) Sculk Sensor
+  if (def.shape === 'sculk_sensor') {
+    const topTex = tileCanvases[TextureId.SCULK_SENSOR_TOP];
+    const sideTex = tileCanvases[TextureId.SCULK_SENSOR_SIDE];
+    drawIsoBox(ctx, topTex, shadeCanvas(sideTex, 0.84), shadeCanvas(sideTex, 0.64), 0.5, 1.0, 5);
+    // 4 glowing acoustic cyan tendrils
+    for (const [tx, ty] of [[15, 11], [30, 11], [18, 17], [27, 17]] as const) {
+      ctx.fillStyle = '#125e6e';
+      ctx.fillRect(tx, ty, 3, 9);
+      ctx.fillStyle = '#38e8f5';
+      ctx.fillRect(tx, ty - 2, 3, 5);
+      ctx.fillStyle = '#ccffff';
+      ctx.fillRect(tx + 1, ty - 2, 1, 2);
+    }
+    return canvas;
   }
 
   // 12) Standard Cube / Copper / Geode / Dripstone / Snow isometric icon
@@ -4450,7 +4747,17 @@ export function renderIsometricBlockIcon(
     drawWaxedBadge(ctx);
   }
 
-  return canvas.toDataURL('image/png');
+  return canvas;
+}
+
+/**
+ * Renders a crisp 48×48 3D isometric / miniature item icon data URL for any BlockId.
+ */
+export function renderIsometricBlockIcon(
+  blockId: BlockId,
+  tileCanvases: HTMLCanvasElement[],
+): string {
+  return renderIsometricBlockIconCanvas(blockId, tileCanvases).toDataURL('image/png');
 }
 
 // ---------------------------------------------------------------------------
@@ -4459,12 +4766,12 @@ export function renderIsometricBlockIcon(
 
 export class TextureAtlasBuilder {
   /**
-   * Procedurally synthesizes all 84 "Artisanal Geo-Craft" 32×32 textures
+   * Procedurally synthesizes all 241 "Artisanal Geo-Craft" 32×32 textures
    * (Phase 1 terrain/building + Phase 2 Redstone & brass-machinery +
    * Phase 3 Brushed Copper & Art Deco Cut Copper + Phase 4 Caves & Cliffs
-   * Amethyst, Glow Berries, Dripstone, Powder Snow & Candles), packs them into a GPU
-   * `THREE.DataArrayTexture`, and renders 48×48 isometric/miniature HUD icons
-   * for every block and item.
+   * + Phase 5 full MC 1.17 Redstone, Workstations, Lush Caves, Woods & Farming),
+   * packs them into a GPU `THREE.DataArrayTexture`, and renders 48×48 canvases &
+   * data URLs for every registered block and item.
    */
   static build(): TextureAtlasResult {
     const surfaces: PixelSurface[] = new Array(TEXTURE_COUNT);
@@ -4564,9 +4871,12 @@ export class TextureAtlasBuilder {
     paintCandle(surfaces[TextureId.CANDLE_VERDIGRIS], 'verdigris');
     paintCandle(surfaces[TextureId.CANDLE_CRIMSON], 'crimson');
 
+    // Wave 1 / Phase 5 Full MC 1.17 Block Expansion (84..240 + neutral spares 183..185)
+    paintExtraBlockTextures(surfaces);
+
     const tileCanvases = surfaces.map((s) => s.toCanvas());
 
-    // Pack all 84 layers into a contiguous RGBA Uint8Array for DataArrayTexture.
+    // Pack all TEXTURE_COUNT (241) layers into a contiguous RGBA Uint8Array for DataArrayTexture.
     // DataArrayTexture uses flipY = false on both WebGPU and WebGL2, so we vertically
     // reverse canvas rows once here on CPU (buffer row 0 -> v=0 bottom, row 31 -> v=1 top).
     const layerByteSize = TILE_SIZE * TILE_SIZE * 4;
@@ -4597,11 +4907,12 @@ export class TextureAtlasBuilder {
     textureArray.flipY = false;
     textureArray.needsUpdate = true;
 
-    // Pre-compute 48×48 HUD icons & representative particle colors for every non-AIR BlockId / Item
+    // Pre-compute 48×48 icon canvases, data URLs & representative particle colors for ALL registered BlockIds
+    const iconCanvases = new Map<BlockId, HTMLCanvasElement>();
     const iconDataUrls = new Map<BlockId, string>();
     const blockColors = new Map<BlockId, number>();
 
-    // Curated vibrant break-particle colors for custom/Phase 4 blocks & items
+    // Curated vibrant break-particle colors for custom/Phase 4/Phase 5 blocks & items
     const curatedBlockColors: Partial<Record<BlockId, number>> = {
       [BlockId.REDSTONE_DUST]: 0xd82820,
       [BlockId.HONEYCOMB]: 0xf5b82e,
@@ -4627,13 +4938,30 @@ export class TextureAtlasBuilder {
       [BlockId.FLINT_AND_STEEL]: 0x9aa4b2,
       [BlockId.LEATHER_BOOTS]: 0xa36136,
       [BlockId.AXOLOTL_BUCKET]: 0xff9ebc,
+      [BlockId.TNT]: 0xd43228,
+      [BlockId.HONEY_BLOCK]: 0xf2a522,
+      [BlockId.SCULK_SENSOR]: 0x22c4d4,
+      [BlockId.LAVA]: 0xf56e14,
+      [BlockId.FIRE]: 0xffa624,
+      [BlockId.SOUL_TORCH]: 0x3ae6f2,
+      [BlockId.LANTERN]: 0xffc942,
+      [BlockId.SOUL_LANTERN]: 0x38e0f0,
+      [BlockId.GLOW_LICHEN]: 0x8de0c4,
+      [BlockId.SPORE_BLOSSOM]: 0xe878aa,
+      [BlockId.POPPY]: 0xe32924,
+      [BlockId.DANDELION]: 0xf7cc2e,
     };
 
     for (const key of Object.keys(BLOCK_DEFS)) {
       const id = Number(key) as BlockId;
       const def = BLOCK_DEFS[id];
-      if (!def || id === BlockId.AIR) continue;
-      iconDataUrls.set(id, renderIsometricBlockIcon(id, tileCanvases));
+      if (!def) continue;
+
+      const iconCanvas = renderIsometricBlockIconCanvas(id, tileCanvases);
+      iconCanvases.set(id, iconCanvas);
+      iconDataUrls.set(id, iconCanvas.toDataURL('image/png'));
+
+      if (id === BlockId.AIR) continue;
 
       const curated = curatedBlockColors[id];
       if (curated !== undefined) {
@@ -4647,6 +4975,7 @@ export class TextureAtlasBuilder {
     return {
       textureArray,
       tileCanvases,
+      iconCanvases,
       iconDataUrls,
       blockColors,
       dispose() {

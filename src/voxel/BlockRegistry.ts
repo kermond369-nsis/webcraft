@@ -1,13 +1,22 @@
 /**
- * Block, Item, and Texture Registry for WebCraft.
- * Defines all texture layers (0..83), block IDs (0..95), item-only IDs (100..110),
- * geometry shapes, physical/optical attributes, Redstone rules, Phase 3 Copper
- * 4-stage oxidation + waxing variant graphs, and Phase 4 1.17 Caves & Cliffs
- * Amethyst, Glow Berries, Dripstone, Powder Snow, and Candles.
+ * Block, Item, and Texture Registry for WebCraft (Minecraft 1.17 Caves & Cliffs: Part I).
+ * Defines all texture layers (0..240, <= 256 GPU array limit), block IDs (0..95 locked,
+ * 111..252 expanded), item-only IDs (100..110 locked, 256..435 expanded), geometry shapes,
+ * physical/optical attributes, Redstone rules, Phase 3 Copper 4-stage oxidation + waxing
+ * variant graphs, Phase 4 1.17 Caves & Cliffs, and Phase 5 full MC 1.17 content slices.
  */
 
+import type { BlockCategory, StatusEffectId } from '../core/types';
+import { buildRedstoneBlockDefs } from './blocks/RedstoneBlocks';
+import { buildCoreBlockDefs } from './blocks/CoreBlocks';
+import { buildCaves117BlockDefs } from './blocks/Caves117Blocks';
+import { buildWorldBlockDefs } from './blocks/WorldBlocks';
+import { buildItemCatalogDefs } from './blocks/ItemCatalog';
+
+export type { BlockCategory };
+
 export enum TextureId {
-  // Phase 1 Core Terrain & Building (0..19)
+  // Phase 1 Core Terrain & Building (0..19) — LOCKED
   GRASS_TOP = 0,
   GRASS_SIDE = 1,
   DIRT = 2,
@@ -29,7 +38,7 @@ export enum TextureId {
   IRON_ORE = 18,
   BRICKS = 19,
 
-  // Phase 2 Full Redstone System (20..55)
+  // Phase 2 Full Redstone System (20..55) — LOCKED
   REDSTONE_ORE = 20,
   DEEPSLATE_REDSTONE_ORE = 21,
   REDSTONE_BLOCK = 22,
@@ -67,7 +76,7 @@ export enum TextureId {
   HOPPER_SIDE = 54,
   HOPPER_INSIDE = 55,
 
-  // Phase 3 Full 1.17 Copper System (56..68)
+  // Phase 3 Full 1.17 Copper System (56..68) — LOCKED
   COPPER_ORE = 56,
   DEEPSLATE_COPPER_ORE = 57,
   COPPER_BLOCK_0 = 58,
@@ -82,7 +91,7 @@ export enum TextureId {
   LIGHTNING_ROD_ACTIVE = 67,
   WAX_OVERLAY = 68,
 
-  // Phase 4 1.17 Caves & Cliffs Ecosystem (69..83)
+  // Phase 4 1.17 Caves & Cliffs Ecosystem (69..83) — LOCKED
   SMOOTH_BASALT = 69,
   CALCITE = 70,
   AMETHYST_BLOCK = 71,
@@ -98,13 +107,175 @@ export enum TextureId {
   CANDLE_AMETHYST = 81,
   CANDLE_VERDIGRIS = 82,
   CANDLE_CRIMSON = 83,
+
+  // Wave 1 Redstone Expansion (84..115)
+  TNT_SIDE = 84,
+  TNT_TOP = 85,
+  TNT_BOTTOM = 86,
+  DISPENSER_FRONT = 87,
+  DROPPER_FRONT = 88,
+  DAYLIGHT_TOP = 89,
+  DAYLIGHT_INVERTED_TOP = 90,
+  DAYLIGHT_SIDE = 91,
+  TARGET_SIDE = 92,
+  TARGET_TOP = 93,
+  HONEY_BLOCK = 94,
+  TRAPPED_CHEST_FRONT = 95,
+  OAK_TRAPDOOR = 96,
+  TRIPWIRE_HOOK = 97,
+  TRIPWIRE = 98,
+  LECTERN_TOP = 99,
+  LECTERN_SIDE = 100,
+  COMPOSTER_SIDE = 101,
+  COMPOSTER_INSIDE = 102,
+  BARREL_TOP = 103,
+  BARREL_SIDE = 104,
+  BARREL_BOTTOM = 105,
+  JUKEBOX_TOP = 106,
+  RAIL = 107,
+  POWERED_RAIL_OFF = 108,
+  POWERED_RAIL_ON = 109,
+  DETECTOR_RAIL = 110,
+  ACTIVATOR_RAIL = 111,
+  CAULDRON_SIDE = 112,
+  CAULDRON_TOP = 113,
+  SCULK_SENSOR_TOP = 114,
+  SCULK_SENSOR_SIDE = 115,
+
+  // Wave 1 Workstations, Fluids, Hazards, Ores & Metal Storage (116..155)
+  CRAFTING_TABLE_TOP = 116,
+  CRAFTING_TABLE_FRONT = 117,
+  CRAFTING_TABLE_SIDE = 118,
+  FURNACE_FRONT_OFF = 119,
+  FURNACE_FRONT_ON = 120,
+  FURNACE_SIDE = 121,
+  FURNACE_TOP = 122,
+  BLAST_FURNACE_FRONT = 123,
+  SMOKER_FRONT = 124,
+  RED_BED_TOP = 125,
+  RED_BED_HEAD = 126,
+  ANVIL = 127,
+  BREWING_STAND = 128,
+  STONECUTTER_TOP = 129,
+  STONECUTTER_SIDE = 130,
+  ENCHANTING_TOP = 131,
+  ENCHANTING_SIDE = 132,
+  BOOKSHELF = 133,
+  LAVA = 134,
+  FIRE = 135,
+  MAGMA_BLOCK = 136,
+  CACTUS_SIDE = 137,
+  CACTUS_TOP = 138,
+  COBWEB = 139,
+  GOLD_ORE = 140,
+  DEEPSLATE_GOLD_ORE = 141,
+  DIAMOND_ORE = 142,
+  DEEPSLATE_DIAMOND_ORE = 143,
+  LAPIS_ORE = 144,
+  DEEPSLATE_LAPIS_ORE = 145,
+  EMERALD_ORE = 146,
+  DEEPSLATE_EMERALD_ORE = 147,
+  DEEPSLATE_COAL_ORE = 148,
+  DEEPSLATE_IRON_ORE = 149,
+  IRON_BLOCK = 150,
+  GOLD_BLOCK = 151,
+  DIAMOND_BLOCK = 152,
+  EMERALD_BLOCK = 153,
+  LAPIS_BLOCK = 154,
+  COAL_BLOCK = 155,
+
+  // Wave 1 1.17 Caves, Deepslate, Lush Caves & Ice (156..182; 183..185 spare)
+  RAW_IRON_BLOCK = 156,
+  RAW_GOLD_BLOCK = 157,
+  RAW_COPPER_BLOCK = 158,
+  TUFF = 159,
+  COBBLED_DEEPSLATE = 160,
+  POLISHED_DEEPSLATE = 161,
+  DEEPSLATE_BRICKS = 162,
+  DEEPSLATE_TILES = 163,
+  TINTED_GLASS = 164,
+  MOSS_BLOCK = 165,
+  AZALEA_TOP = 166,
+  AZALEA_SIDE = 167,
+  FLOWERING_AZALEA_TOP = 168,
+  FLOWERING_AZALEA_SIDE = 169,
+  AZALEA_LEAVES = 170,
+  FLOWERING_AZALEA_LEAVES = 171,
+  BIG_DRIPLEAF_TOP = 172,
+  BIG_DRIPLEAF_STEM = 173,
+  SMALL_DRIPLEAF = 174,
+  SPORE_BLOSSOM = 175,
+  GLOW_LICHEN = 176,
+  ROOTED_DIRT = 177,
+  HANGING_ROOTS = 178,
+  SPONGE = 179,
+  WET_SPONGE = 180,
+  ICE = 181,
+  PACKED_ICE = 182,
+
+  // Wave 1 Wood, Building, Wool, Shapes, Nature & Farming (186..240; 241..255 spare)
+  BIRCH_LOG_TOP = 186,
+  BIRCH_LOG_SIDE = 187,
+  BIRCH_PLANKS = 188,
+  BIRCH_LEAVES = 189,
+  SPRUCE_LOG_TOP = 190,
+  SPRUCE_LOG_SIDE = 191,
+  SPRUCE_PLANKS = 192,
+  SPRUCE_LEAVES = 193,
+  STONE_BRICKS = 194,
+  SMOOTH_STONE = 195,
+  SANDSTONE_TOP = 196,
+  SANDSTONE_SIDE = 197,
+  GRANITE = 198,
+  DIORITE = 199,
+  ANDESITE = 200,
+  CLAY = 201,
+  TERRACOTTA = 202,
+  NETHERRACK = 203,
+  SOUL_SAND = 204,
+  GLOWSTONE = 205,
+  QUARTZ_BLOCK = 206,
+  WHITE_WOOL = 207,
+  RED_WOOL = 208,
+  BLUE_WOOL = 209,
+  GREEN_WOOL = 210,
+  YELLOW_WOOL = 211,
+  BLACK_WOOL = 212,
+  IRON_BARS = 213,
+  LADDER = 214,
+  LANTERN = 215,
+  SOUL_LANTERN = 216,
+  SOUL_TORCH = 217,
+  CAMPFIRE_LOG = 218,
+  CAMPFIRE_FIRE = 219,
+  FARMLAND_DRY = 220,
+  FARMLAND_WET = 221,
+  WHEAT_STAGE_0 = 222,
+  WHEAT_STAGE_1 = 223,
+  WHEAT_STAGE_2 = 224,
+  WHEAT_STAGE_3 = 225,
+  SUGAR_CANE = 226,
+  OAK_SAPLING = 227,
+  BIRCH_SAPLING = 228,
+  SPRUCE_SAPLING = 229,
+  TALL_GRASS = 230,
+  POPPY = 231,
+  DANDELION = 232,
+  HAY_BALE_TOP = 233,
+  HAY_BALE_SIDE = 234,
+  PUMPKIN_TOP = 235,
+  PUMPKIN_SIDE = 236,
+  PUMPKIN_FACE = 237,
+  JACK_O_LANTERN_FACE = 238,
+  MELON_TOP = 239,
+  MELON_SIDE = 240,
 }
 
-/** Total number of procedural 32×32 texture layers in Phase 4. */
-export const TEXTURE_COUNT = 84;
+/** Total number of procedural 32×32 GPU DataArrayTexture layers (strictly <= 256). */
+export const TEXTURE_COUNT = 241;
 
 export enum BlockId {
-  // Phase 1 Core Blocks (0..18)
+  // Phase 1 Core Blocks (0..18) — LOCKED
   AIR = 0,
   GRASS = 1,
   DIRT = 2,
@@ -125,7 +296,7 @@ export enum BlockId {
   IRON_ORE = 17,
   BRICKS = 18,
 
-  // Phase 2 Full Redstone System (19..43)
+  // Phase 2 Full Redstone System (19..43) — LOCKED
   REDSTONE_ORE = 19,
   DEEPSLATE_REDSTONE_ORE = 20,
   REDSTONE_BLOCK = 21,
@@ -152,7 +323,7 @@ export enum BlockId {
   CHEST = 42,
   HOPPER = 43,
 
-  // Phase 3 Full 1.17 Copper System — Ores & 32 Copper Variants + Lightning Rod (44..78)
+  // Phase 3 Full 1.17 Copper System — Ores & 32 Copper Variants + Lightning Rod (44..78) — LOCKED
   COPPER_ORE = 44,
   DEEPSLATE_COPPER_ORE = 45,
 
@@ -207,7 +378,7 @@ export enum BlockId {
   // Lightning Rod
   LIGHTNING_ROD = 78,
 
-  // Phase 4 1.17 Caves & Cliffs Blocks (79..95)
+  // Phase 4 1.17 Caves & Cliffs Blocks (79..95) — LOCKED
   // Amethyst Geode & Crystal Buds (79..86)
   SMOOTH_BASALT = 79,
   CALCITE = 80,
@@ -235,7 +406,7 @@ export enum BlockId {
   VERDIGRIS_CANDLE = 94,
   CRIMSON_CANDLE = 95,
 
-  // Phase 3 Copper Items & Tools (100..105, isItemOnly: true)
+  // Phase 3 Copper Items & Tools (100..105, isItemOnly: true) — LOCKED (save compat)
   RAW_COPPER = 100,
   COPPER_INGOT = 101,
   HONEYCOMB = 102,
@@ -243,12 +414,305 @@ export enum BlockId {
   COPPER_PICKAXE = 104,
   SPYGLASS = 105,
 
-  // Phase 4 Caves & Cliffs Items & Gear (106..110, isItemOnly: true)
+  // Phase 4 Caves & Cliffs Items & Gear (106..110, isItemOnly: true) — LOCKED (save compat)
   AMETHYST_SHARD = 106,
   GLOW_BERRIES = 107,
   FLINT_AND_STEEL = 108,
   LEATHER_BOOTS = 109,
   AXOLOTL_BUCKET = 110,
+
+  // =========================================================================
+  // Wave 1 Redstone Expansion Blocks (111..134; 135..139 spare)
+  // =========================================================================
+  TNT = 111,
+  DISPENSER = 112,
+  DROPPER = 113,
+  DAYLIGHT_DETECTOR = 114,
+  TARGET = 115,
+  HONEY_BLOCK = 116,
+  TRAPPED_CHEST = 117,
+  OAK_PRESSURE_PLATE = 118,
+  LIGHT_WEIGHTED_PRESSURE_PLATE = 119,
+  HEAVY_WEIGHTED_PRESSURE_PLATE = 120,
+  OAK_TRAPDOOR = 121,
+  OAK_FENCE_GATE = 122,
+  TRIPWIRE_HOOK = 123,
+  TRIPWIRE = 124,
+  LECTERN = 125,
+  COMPOSTER = 126,
+  BARREL = 127,
+  JUKEBOX = 128,
+  RAIL = 129,
+  POWERED_RAIL = 130,
+  DETECTOR_RAIL = 131,
+  ACTIVATOR_RAIL = 132,
+  CAULDRON = 133,
+  SCULK_SENSOR = 134,
+
+  // =========================================================================
+  // Wave 1 Workstations, Fluids, Hazards, Ores & Metal Storage (140..169)
+  // =========================================================================
+  CRAFTING_TABLE = 140,
+  FURNACE = 141,
+  BLAST_FURNACE = 142,
+  SMOKER = 143,
+  RED_BED = 144,
+  ANVIL = 145,
+  BREWING_STAND = 146,
+  STONECUTTER = 147,
+  ENCHANTING_TABLE = 148,
+  BOOKSHELF = 149,
+  LAVA = 150,
+  FIRE = 151,
+  MAGMA_BLOCK = 152,
+  CACTUS = 153,
+  COBWEB = 154,
+  GOLD_ORE = 155,
+  DEEPSLATE_GOLD_ORE = 156,
+  DIAMOND_ORE = 157,
+  DEEPSLATE_DIAMOND_ORE = 158,
+  LAPIS_ORE = 159,
+  DEEPSLATE_LAPIS_ORE = 160,
+  EMERALD_ORE = 161,
+  DEEPSLATE_EMERALD_ORE = 162,
+  DEEPSLATE_COAL_ORE = 163,
+  DEEPSLATE_IRON_ORE = 164,
+  IRON_BLOCK = 165,
+  GOLD_BLOCK = 166,
+  DIAMOND_BLOCK = 167,
+  EMERALD_BLOCK = 168,
+  LAPIS_BLOCK = 169,
+
+  // =========================================================================
+  // Wave 1 1.17 Caves, Deepslate, Lush Caves & Ice (170..195; 196..199 spare)
+  // =========================================================================
+  COAL_BLOCK = 170,
+  RAW_IRON_BLOCK = 171,
+  RAW_GOLD_BLOCK = 172,
+  RAW_COPPER_BLOCK = 173,
+  TUFF = 174,
+  COBBLED_DEEPSLATE = 175,
+  POLISHED_DEEPSLATE = 176,
+  DEEPSLATE_BRICKS = 177,
+  DEEPSLATE_TILES = 178,
+  TINTED_GLASS = 179,
+  MOSS_BLOCK = 180,
+  MOSS_CARPET = 181,
+  AZALEA = 182,
+  FLOWERING_AZALEA = 183,
+  AZALEA_LEAVES = 184,
+  FLOWERING_AZALEA_LEAVES = 185,
+  BIG_DRIPLEAF = 186,
+  SMALL_DRIPLEAF = 187,
+  SPORE_BLOSSOM = 188,
+  GLOW_LICHEN = 189,
+  ROOTED_DIRT = 190,
+  HANGING_ROOTS = 191,
+  SPONGE = 192,
+  WET_SPONGE = 193,
+  ICE = 194,
+  PACKED_ICE = 195,
+
+  // =========================================================================
+  // Wave 1 Wood, Building, Shapes, Nature & Farming (200..252; 253..255 spare)
+  // =========================================================================
+  BIRCH_LOG = 200,
+  BIRCH_PLANKS = 201,
+  BIRCH_LEAVES = 202,
+  SPRUCE_LOG = 203,
+  SPRUCE_PLANKS = 204,
+  SPRUCE_LEAVES = 205,
+  STONE_BRICKS = 206,
+  SMOOTH_STONE = 207,
+  SANDSTONE = 208,
+  GRANITE = 209,
+  DIORITE = 210,
+  ANDESITE = 211,
+  CLAY = 212,
+  TERRACOTTA = 213,
+  NETHERRACK = 214,
+  SOUL_SAND = 215,
+  GLOWSTONE = 216,
+  QUARTZ_BLOCK = 217,
+  WHITE_WOOL = 218,
+  RED_WOOL = 219,
+  BLUE_WOOL = 220,
+  GREEN_WOOL = 221,
+  YELLOW_WOOL = 222,
+  BLACK_WOOL = 223,
+  OAK_SLAB = 224,
+  COBBLESTONE_SLAB = 225,
+  STONE_BRICK_SLAB = 226,
+  DEEPSLATE_BRICK_SLAB = 227,
+  OAK_STAIRS = 228,
+  COBBLESTONE_STAIRS = 229,
+  STONE_BRICK_STAIRS = 230,
+  DEEPSLATE_BRICK_STAIRS = 231,
+  OAK_FENCE = 232,
+  GLASS_PANE = 233,
+  IRON_BARS = 234,
+  LADDER = 235,
+  LANTERN = 236,
+  SOUL_LANTERN = 237,
+  SOUL_TORCH = 238,
+  CAMPFIRE = 239,
+  FARMLAND = 240,
+  WHEAT_CROPS = 241,
+  SUGAR_CANE = 242,
+  OAK_SAPLING = 243,
+  BIRCH_SAPLING = 244,
+  SPRUCE_SAPLING = 245,
+  TALL_GRASS = 246,
+  POPPY = 247,
+  DANDELION = 248,
+  HAY_BALE = 249,
+  PUMPKIN = 250,
+  JACK_O_LANTERN = 251,
+  MELON = 252,
+
+  // =========================================================================
+  // Wave 1 Item-Only Catalog (256..435, isItemOnly: true)
+  // =========================================================================
+  // Materials, Ores, Ingots, Gems & Brewing Ingredients (256..292)
+  STICK = 256,
+  COAL = 257,
+  CHARCOAL = 258,
+  RAW_IRON = 259,
+  RAW_GOLD = 260,
+  IRON_INGOT = 261,
+  GOLD_INGOT = 262,
+  DIAMOND = 263,
+  EMERALD = 264,
+  LAPIS_LAZULI = 265,
+  QUARTZ = 266,
+  FLINT = 267,
+  STRING = 268,
+  FEATHER = 269,
+  LEATHER = 270,
+  CLAY_BALL = 271,
+  BRICK_ITEM = 272,
+  PAPER = 273,
+  BOOK = 274,
+  SLIMEBALL = 275,
+  BONE = 276,
+  BONE_MEAL = 277,
+  GUNPOWDER = 278,
+  GLOWSTONE_DUST = 279,
+  GLOW_INK_SAC = 280,
+  SUGAR = 281,
+  GLASS_BOTTLE = 282,
+  NETHER_WART = 283,
+  BLAZE_POWDER = 284,
+  GHAST_TEAR = 285,
+  MAGMA_CREAM = 286,
+  GLISTERING_MELON = 287,
+  FERMENTED_SPIDER_EYE = 288,
+  PHANTOM_MEMBRANE = 289,
+  PUFFERFISH = 290,
+  WHEAT_SEEDS = 291,
+  WHEAT = 292,
+
+  // Tools & Weapons (300..324)
+  WOODEN_PICKAXE = 300,
+  WOODEN_AXE = 301,
+  WOODEN_SHOVEL = 302,
+  WOODEN_SWORD = 303,
+  WOODEN_HOE = 304,
+  STONE_PICKAXE = 305,
+  STONE_AXE = 306,
+  STONE_SHOVEL = 307,
+  STONE_SWORD = 308,
+  STONE_HOE = 309,
+  IRON_PICKAXE = 310,
+  IRON_AXE = 311,
+  IRON_SHOVEL = 312,
+  IRON_SWORD = 313,
+  IRON_HOE = 314,
+  GOLDEN_PICKAXE = 315,
+  GOLDEN_AXE = 316,
+  GOLDEN_SHOVEL = 317,
+  GOLDEN_SWORD = 318,
+  GOLDEN_HOE = 319,
+  DIAMOND_PICKAXE = 320,
+  DIAMOND_AXE = 321,
+  DIAMOND_SHOVEL = 322,
+  DIAMOND_SWORD = 323,
+  DIAMOND_HOE = 324,
+
+  // Utility, Ranged, Buckets & Music Discs (325..347)
+  SHEARS = 325,
+  BOW = 326,
+  ARROW = 327,
+  SNOWBALL = 328,
+  CLOCK = 329,
+  COMPASS = 330,
+  SHIELD = 331,
+  BUCKET = 335,
+  WATER_BUCKET = 336,
+  LAVA_BUCKET = 337,
+  POWDER_SNOW_BUCKET = 338,
+  MILK_BUCKET = 339,
+  MUSIC_DISC_CAT = 345,
+  MUSIC_DISC_BLOCKS = 346,
+  MUSIC_DISC_PIGSTEP = 347,
+
+  // Armor (350..364; LEATHER_BOOTS locked at 109)
+  LEATHER_HELMET = 350,
+  LEATHER_CHESTPLATE = 351,
+  LEATHER_LEGGINGS = 352,
+  IRON_HELMET = 353,
+  IRON_CHESTPLATE = 354,
+  IRON_LEGGINGS = 355,
+  IRON_BOOTS = 356,
+  GOLDEN_HELMET = 357,
+  GOLDEN_CHESTPLATE = 358,
+  GOLDEN_LEGGINGS = 359,
+  GOLDEN_BOOTS = 360,
+  DIAMOND_HELMET = 361,
+  DIAMOND_CHESTPLATE = 362,
+  DIAMOND_LEGGINGS = 363,
+  DIAMOND_BOOTS = 364,
+
+  // Foods (380..400; GLOW_BERRIES locked at 107)
+  APPLE = 380,
+  GOLDEN_APPLE = 381,
+  ENCHANTED_GOLDEN_APPLE = 382,
+  BREAD = 383,
+  CARROT = 384,
+  GOLDEN_CARROT = 385,
+  POTATO = 386,
+  BAKED_POTATO = 387,
+  MELON_SLICE = 388,
+  SWEET_BERRIES = 389,
+  RAW_BEEF = 390,
+  COOKED_BEEF = 391,
+  RAW_PORKCHOP = 392,
+  COOKED_PORKCHOP = 393,
+  RAW_CHICKEN = 394,
+  COOKED_CHICKEN = 395,
+  COOKIE = 396,
+  PUMPKIN_PIE = 397,
+  HONEY_BOTTLE = 398,
+  ROTTEN_FLESH = 399,
+  SPIDER_EYE = 400,
+
+  // Drinkable Potions (420..435)
+  WATER_BOTTLE = 420,
+  AWKWARD_POTION = 421,
+  POTION_HEALING = 422,
+  POTION_REGENERATION = 423,
+  POTION_SWIFTNESS = 424,
+  POTION_LEAPING = 425,
+  POTION_STRENGTH = 426,
+  POTION_FIRE_RESISTANCE = 427,
+  POTION_WATER_BREATHING = 428,
+  POTION_NIGHT_VISION = 429,
+  POTION_SLOW_FALLING = 430,
+  POTION_INVISIBILITY = 431,
+  POTION_TURTLE_MASTER = 432,
+  POTION_POISON = 433,
+  POTION_WEAKNESS = 434,
+  POTION_SLOWNESS = 435,
 }
 
 export type BlockShape =
@@ -272,10 +736,74 @@ export type BlockShape =
   | 'crystal'
   | 'dripstone'
   | 'candle'
-  | 'vine';
+  | 'vine'
+  | 'fence'
+  | 'fence_gate'
+  | 'pane'
+  | 'ladder'
+  | 'rail'
+  | 'lantern'
+  | 'bed'
+  | 'campfire'
+  | 'cauldron'
+  | 'lectern'
+  | 'anvil'
+  | 'dripleaf'
+  | 'daylight'
+  | 'brewing_stand'
+  | 'farmland'
+  | 'fire'
+  | 'lichen'
+  | 'azalea'
+  | 'tripwire_hook'
+  | 'tripwire'
+  | 'composter'
+  | 'sculk_sensor';
 
-export type BlockCategory = 'building' | 'redstone' | 'copper' | 'caves' | 'nature';
-export type PreferredTool = 'pickaxe' | 'axe';
+export type PreferredTool = 'pickaxe' | 'axe' | 'shovel' | 'hoe' | 'shears' | 'sword';
+
+export interface ToolProps {
+  kind: PreferredTool;
+  /** Harvest tier: `1` = wood/gold/shears, `2` = stone/copper, `3` = iron, `4` = diamond. */
+  tier: number;
+  /** Mining speed multiplier on matching `preferredTool` blocks. */
+  speedMult: number;
+  /** Melee attack damage in half-hearts. */
+  attackDamage: number;
+}
+
+export interface ArmorProps {
+  /** Armor equipment slot index: `0` = helmet, `1` = chestplate, `2` = leggings, `3` = boots. */
+  slot: 0 | 1 | 2 | 3;
+  defense: number;
+  toughness: number;
+  material: 'leather' | 'iron' | 'gold' | 'diamond';
+  /** True for Leather armor pieces (prevents Powder Snow freezing; boots prevent sinking). */
+  preventsFreeze?: boolean;
+}
+
+export interface FoodEffectSpec {
+  id: StatusEffectId;
+  durationTicks: number;
+  amplifier: number;
+  /** Optional probability `0..1` (defaults to `1.0`). */
+  chance?: number;
+}
+
+export interface FoodProps {
+  /** Food points restored (`0..20`). */
+  nutrition: number;
+  /** Saturation modifier (`saturationAdded = nutrition * saturationMod * 2`). */
+  saturationMod: number;
+  /** True for Golden Apples, Potions, Milk Bucket, Honey Bottle (consumable at full hunger). */
+  alwaysEdible?: boolean;
+  /** True for Potions, Milk Bucket, Honey Bottle (drink SFX & animation). */
+  isDrink?: boolean;
+  /** Optional container item returned on consumption (e.g. `GLASS_BOTTLE` or `BUCKET`). */
+  returnItem?: BlockId;
+  /** Optional status effects applied on finish. */
+  effects?: FoodEffectSpec[];
+}
 
 export interface BlockTextures {
   top: TextureId;
@@ -298,17 +826,29 @@ export interface BlockDef {
   category?: BlockCategory;
   /** If true, excluded from Creative catalog & placeable list (e.g. PISTON_HEAD, REDSTONE_LAMP_LIT). */
   hiddenFromCatalog?: boolean;
-  /** If true, this ID represents a non-placeable inventory item/tool (100..105). */
+  /** If true, this ID represents a non-placeable inventory item/tool/armor/food/potion. */
   isItemOnly?: boolean;
-  /** Max stack size in inventory slots (default 64; tools & spyglass = 1). */
+  /** Max stack size in inventory slots (default 64; tools/armor/potions/spyglass = 1; buckets/snowball/honey = 16). */
   maxStack?: number;
-  /** Preferred Copper tool for 2.5x Survival mining speedup. */
+  /** Preferred tool kind for Survival mining speedup & harvest checks. */
   preferredTool?: PreferredTool;
+  /** Minimum tool harvest tier required to drop loot (`0` = hand, `1` = wood, `2` = stone/copper, `3` = iron, `4` = diamond). */
+  minHarvestTier?: 0 | 1 | 2 | 3 | 4;
+  /** Blast resistance against TNT explosions (Bedrock=3600000, Obsidian=1200, Water/Lava=100, Stone=6). */
+  blastResistance?: number;
+  /** Tool & weapon stats (defined for pickaxes, axes, shovels, swords, hoes, shears). */
+  toolProps?: ToolProps;
+  /** Armor stats (defined for helmets, chestplates, leggings, boots). */
+  armorProps?: ArmorProps;
+  /** Edible / drinkable item stats (defined for foods, potions, milk bucket). */
+  foodProps?: FoodProps;
+  /** Furnace fuel burn duration in game ticks (`200` ticks = 1 item smelted). */
+  fuelTicks?: number;
   /** Whether entities collide with this block's default bounding volume. */
   solid: boolean;
   /** Whether this block completely occludes adjacent faces and blocks skylight. */
   opaque: boolean;
-  /** Whether this block renders in the alpha-blended translucent pass (e.g. water, slime). */
+  /** Whether this block renders in the alpha-blended translucent pass (e.g. water, slime, honey, ice, tinted glass). */
   translucent: boolean;
   /** Whether the player's crosshair raycaster can target this block. */
   selectable: boolean;
@@ -376,6 +916,7 @@ function buildCopperFamilyDefs(cfg: CopperFamilyConfig): BlockDef[] {
       shape: cfg.shape,
       category: 'copper',
       preferredTool: 'pickaxe',
+      minHarvestTier: 2,
       solid: true,
       opaque: cfg.opaque,
       translucent: false,
@@ -383,6 +924,7 @@ function buildCopperFamilyDefs(cfg: CopperFamilyConfig): BlockDef[] {
       lightEmission: 0,
       lightFilter: cfg.lightFilter,
       hardness: cfg.hardness,
+      blastResistance: 6.0,
       dropId: id,
       textures: uniformTex(cfg.textures[stage]),
       conductive: cfg.conductive,
@@ -404,6 +946,7 @@ function buildCopperFamilyDefs(cfg: CopperFamilyConfig): BlockDef[] {
       shape: cfg.shape,
       category: 'copper',
       preferredTool: 'pickaxe',
+      minHarvestTier: 2,
       solid: true,
       opaque: cfg.opaque,
       translucent: false,
@@ -411,6 +954,7 @@ function buildCopperFamilyDefs(cfg: CopperFamilyConfig): BlockDef[] {
       lightEmission: 0,
       lightFilter: cfg.lightFilter,
       hardness: cfg.hardness,
+      blastResistance: 6.0,
       dropId: id,
       textures: uniformTex(cfg.textures[stage]),
       conductive: cfg.conductive,
@@ -622,6 +1166,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '草方块',
     shape: 'cube',
     category: 'nature',
+    preferredTool: 'shovel',
     solid: true,
     opaque: true,
     translucent: false,
@@ -629,6 +1174,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.65,
+    blastResistance: 0.6,
     dropId: BlockId.DIRT,
     textures: {
       top: TextureId.GRASS_TOP,
@@ -644,6 +1190,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '泥土',
     shape: 'cube',
     category: 'nature',
+    preferredTool: 'shovel',
     solid: true,
     opaque: true,
     translucent: false,
@@ -651,6 +1198,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.55,
+    blastResistance: 0.5,
     dropId: BlockId.DIRT,
     textures: uniformTex(TextureId.DIRT),
     conductive: true,
@@ -663,6 +1211,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'building',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -670,6 +1219,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.4,
+    blastResistance: 6.0,
     dropId: BlockId.COBBLESTONE,
     textures: uniformTex(TextureId.STONE),
     conductive: true,
@@ -682,6 +1232,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'building',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -689,6 +1240,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.5,
+    blastResistance: 6.0,
     dropId: BlockId.COBBLESTONE,
     textures: uniformTex(TextureId.COBBLESTONE),
     conductive: true,
@@ -701,6 +1253,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'building',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -708,7 +1261,8 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 2.2,
-    dropId: BlockId.DEEPSLATE,
+    blastResistance: 6.0,
+    dropId: BlockId.COBBLED_DEEPSLATE,
     textures: uniformTex(TextureId.DEEPSLATE),
     conductive: true,
     movableByPiston: true,
@@ -727,6 +1281,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: -1,
+    blastResistance: 3600000,
     dropId: BlockId.AIR,
     textures: uniformTex(TextureId.BEDROCK),
     conductive: true,
@@ -746,6 +1301,8 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.2,
+    blastResistance: 2.0,
+    fuelTicks: 300,
     dropId: BlockId.OAK_LOG,
     textures: {
       top: TextureId.OAK_LOG_TOP,
@@ -769,6 +1326,8 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.1,
+    blastResistance: 3.0,
+    fuelTicks: 300,
     dropId: BlockId.OAK_PLANKS,
     textures: uniformTex(TextureId.OAK_PLANKS),
     conductive: true,
@@ -780,6 +1339,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '橡树树叶',
     shape: 'cube',
     category: 'nature',
+    preferredTool: 'shears',
     solid: true,
     opaque: false,
     translucent: false,
@@ -787,6 +1347,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 1,
     hardness: 0.25,
+    blastResistance: 0.2,
     dropId: BlockId.OAK_LEAVES,
     textures: uniformTex(TextureId.OAK_LEAVES),
     conductive: false,
@@ -798,6 +1359,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '细沙',
     shape: 'cube',
     category: 'nature',
+    preferredTool: 'shovel',
     solid: true,
     opaque: true,
     translucent: false,
@@ -805,6 +1367,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.55,
+    blastResistance: 0.5,
     dropId: BlockId.SAND,
     textures: uniformTex(TextureId.SAND),
     conductive: true,
@@ -824,6 +1387,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 2,
     hardness: -1,
+    blastResistance: 100,
     dropId: BlockId.AIR,
     textures: uniformTex(TextureId.WATER),
     conductive: false,
@@ -842,6 +1406,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 14,
     lightFilter: 0,
     hardness: 0.08,
+    blastResistance: 0,
     dropId: BlockId.TORCH,
     textures: uniformTex(TextureId.TORCH),
     conductive: false,
@@ -861,6 +1426,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 15,
     lightFilter: 15,
     hardness: 0.8,
+    blastResistance: 3.5,
     dropId: BlockId.GLOW_LANTERN,
     textures: uniformTex(TextureId.GLOW_LANTERN),
     conductive: false,
@@ -879,6 +1445,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 0.35,
+    blastResistance: 0.3,
     dropId: BlockId.GLASS,
     textures: uniformTex(TextureId.GLASS),
     conductive: false,
@@ -890,6 +1457,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '砂砾',
     shape: 'cube',
     category: 'nature',
+    preferredTool: 'shovel',
     solid: true,
     opaque: true,
     translucent: false,
@@ -897,6 +1465,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.65,
+    blastResistance: 0.6,
     dropId: BlockId.GRAVEL,
     textures: uniformTex(TextureId.GRAVEL),
     conductive: true,
@@ -909,14 +1478,16 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'nature',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 1.8,
-    dropId: BlockId.COAL_ORE,
+    hardness: 3.0,
+    blastResistance: 3.0,
+    dropId: BlockId.COAL,
     textures: uniformTex(TextureId.COAL_ORE),
     conductive: true,
     movableByPiston: true,
@@ -928,14 +1499,16 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'nature',
     preferredTool: 'pickaxe',
+    minHarvestTier: 2,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 2.0,
-    dropId: BlockId.IRON_ORE,
+    hardness: 3.0,
+    blastResistance: 3.0,
+    dropId: BlockId.RAW_IRON,
     textures: uniformTex(TextureId.IRON_ORE),
     conductive: true,
     movableByPiston: true,
@@ -947,6 +1520,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'building',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -954,6 +1528,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.6,
+    blastResistance: 6.0,
     dropId: BlockId.BRICKS,
     textures: uniformTex(TextureId.BRICKS),
     conductive: true,
@@ -970,13 +1545,15 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'nature',
     preferredTool: 'pickaxe',
+    minHarvestTier: 3,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 2.2,
+    hardness: 3.0,
+    blastResistance: 3.0,
     dropId: BlockId.REDSTONE_DUST,
     textures: uniformTex(TextureId.REDSTONE_ORE),
     conductive: true,
@@ -989,13 +1566,15 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'nature',
     preferredTool: 'pickaxe',
+    minHarvestTier: 3,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 2.8,
+    hardness: 4.5,
+    blastResistance: 3.0,
     dropId: BlockId.REDSTONE_DUST,
     textures: uniformTex(TextureId.DEEPSLATE_REDSTONE_ORE),
     conductive: true,
@@ -1008,6 +1587,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1015,6 +1595,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.8,
+    blastResistance: 6.0,
     dropId: BlockId.REDSTONE_BLOCK,
     textures: uniformTex(TextureId.REDSTONE_BLOCK),
     conductive: false,
@@ -1085,6 +1666,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'button',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: false,
     opaque: false,
     translucent: false,
@@ -1092,6 +1674,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 0.35,
+    blastResistance: 0.5,
     dropId: BlockId.STONE_BUTTON,
     textures: uniformTex(TextureId.STONE),
     conductive: false,
@@ -1119,10 +1702,11 @@ const DEF_LIST: BlockDef[] = [
   {
     id: BlockId.PRESSURE_PLATE,
     name: 'pressure_plate',
-    displayName: '压力板',
+    displayName: '石质压力板',
     shape: 'plate',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: false,
     opaque: false,
     translucent: false,
@@ -1130,6 +1714,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 0.4,
+    blastResistance: 0.5,
     dropId: BlockId.PRESSURE_PLATE,
     textures: uniformTex(TextureId.STONE),
     conductive: false,
@@ -1178,6 +1763,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1185,6 +1771,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.8,
+    blastResistance: 3.0,
     dropId: BlockId.OBSERVER,
     textures: {
       top: TextureId.OBSERVER_TOP,
@@ -1203,6 +1790,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'piston',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1226,6 +1814,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'piston',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1278,6 +1867,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 1,
     hardness: 0.15,
+    blastResistance: 0,
     dropId: BlockId.SLIME_BLOCK,
     textures: uniformTex(TextureId.SLIME_BLOCK),
     conductive: true,
@@ -1290,13 +1880,15 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'building',
     preferredTool: 'pickaxe',
+    minHarvestTier: 4,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 5.0,
+    hardness: 50.0,
+    blastResistance: 1200,
     dropId: BlockId.OBSIDIAN,
     textures: uniformTex(TextureId.OBSIDIAN),
     conductive: true,
@@ -1348,6 +1940,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'door',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1355,6 +1948,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 2.0,
+    blastResistance: 5.0,
     dropId: BlockId.IRON_DOOR,
     textures: {
       top: TextureId.IRON_DOOR_TOP,
@@ -1394,6 +1988,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'trapdoor',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1401,6 +1996,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 2.0,
+    blastResistance: 5.0,
     dropId: BlockId.IRON_TRAPDOOR,
     textures: uniformTex(TextureId.IRON_TRAPDOOR),
     conductive: false,
@@ -1456,6 +2052,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'hopper',
     category: 'redstone',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1463,6 +2060,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 1.8,
+    blastResistance: 4.8,
     dropId: BlockId.HOPPER,
     textures: {
       top: TextureId.HOPPER_TOP,
@@ -1483,13 +2081,15 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'copper',
     preferredTool: 'pickaxe',
+    minHarvestTier: 2,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 2.0,
+    hardness: 3.0,
+    blastResistance: 3.0,
     dropId: BlockId.RAW_COPPER,
     textures: uniformTex(TextureId.COPPER_ORE),
     conductive: true,
@@ -1502,13 +2102,15 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'copper',
     preferredTool: 'pickaxe',
+    minHarvestTier: 2,
     solid: true,
     opaque: true,
     translucent: false,
     selectable: true,
     lightEmission: 0,
     lightFilter: 15,
-    hardness: 2.8,
+    hardness: 4.5,
+    blastResistance: 3.0,
     dropId: BlockId.RAW_COPPER,
     textures: uniformTex(TextureId.DEEPSLATE_COPPER_ORE),
     conductive: true,
@@ -1522,6 +2124,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'rod',
     category: 'copper',
     preferredTool: 'pickaxe',
+    minHarvestTier: 2,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1529,6 +2132,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 1.8,
+    blastResistance: 6.0,
     dropId: BlockId.LIGHTNING_ROD,
     textures: uniformTex(TextureId.LIGHTNING_ROD_IDLE),
     conductive: false,
@@ -1604,6 +2208,7 @@ const DEF_LIST: BlockDef[] = [
     category: 'copper',
     isItemOnly: true,
     maxStack: 1,
+    toolProps: { kind: 'axe', tier: 2, speedMult: 5.0, attackDamage: 8 },
     solid: false,
     opaque: false,
     translucent: false,
@@ -1624,6 +2229,7 @@ const DEF_LIST: BlockDef[] = [
     category: 'copper',
     isItemOnly: true,
     maxStack: 1,
+    toolProps: { kind: 'pickaxe', tier: 2, speedMult: 5.0, attackDamage: 4 },
     solid: false,
     opaque: false,
     translucent: false,
@@ -1667,6 +2273,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1674,6 +2281,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.5,
+    blastResistance: 4.2,
     dropId: BlockId.SMOOTH_BASALT,
     textures: uniformTex(TextureId.SMOOTH_BASALT),
     conductive: true,
@@ -1686,6 +2294,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1693,6 +2302,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.0,
+    blastResistance: 0.75,
     dropId: BlockId.CALCITE,
     textures: uniformTex(TextureId.CALCITE),
     conductive: true,
@@ -1705,6 +2315,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1712,6 +2323,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.5,
+    blastResistance: 1.5,
     dropId: BlockId.AMETHYST_BLOCK,
     textures: uniformTex(TextureId.AMETHYST_BLOCK),
     conductive: true,
@@ -1724,6 +2336,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1837,6 +2450,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'cube',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: true,
     translucent: false,
@@ -1844,6 +2458,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 1.5,
+    blastResistance: 1.0,
     dropId: BlockId.DRIPSTONE_BLOCK,
     textures: uniformTex(TextureId.DRIPSTONE_BLOCK),
     conductive: true,
@@ -1856,6 +2471,7 @@ const DEF_LIST: BlockDef[] = [
     shape: 'dripstone',
     category: 'caves',
     preferredTool: 'pickaxe',
+    minHarvestTier: 1,
     solid: true,
     opaque: false,
     translucent: false,
@@ -1863,6 +2479,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 0,
     hardness: 1.2,
+    blastResistance: 1.0,
     dropId: BlockId.POINTED_DRIPSTONE,
     textures: uniformTex(TextureId.POINTED_DRIPSTONE),
     conductive: false,
@@ -1874,6 +2491,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '雪块',
     shape: 'cube',
     category: 'caves',
+    preferredTool: 'shovel',
     solid: true,
     opaque: true,
     translucent: false,
@@ -1881,6 +2499,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.4,
+    blastResistance: 0.2,
     dropId: BlockId.SNOW_BLOCK,
     textures: uniformTex(TextureId.SNOW_BLOCK),
     conductive: true,
@@ -1892,6 +2511,7 @@ const DEF_LIST: BlockDef[] = [
     displayName: '粉雪',
     shape: 'cube',
     category: 'caves',
+    preferredTool: 'shovel',
     solid: false,
     opaque: true,
     translucent: false,
@@ -1899,6 +2519,7 @@ const DEF_LIST: BlockDef[] = [
     lightEmission: 0,
     lightFilter: 15,
     hardness: 0.35,
+    blastResistance: 0.25,
     dropId: BlockId.POWDER_SNOW,
     textures: uniformTex(TextureId.POWDER_SNOW),
     conductive: false,
@@ -2006,6 +2627,7 @@ const DEF_LIST: BlockDef[] = [
     category: 'caves',
     isItemOnly: true,
     maxStack: 64,
+    foodProps: { nutrition: 2, saturationMod: 0.2 },
     solid: false,
     opaque: false,
     translucent: false,
@@ -2046,6 +2668,13 @@ const DEF_LIST: BlockDef[] = [
     category: 'caves',
     isItemOnly: true,
     maxStack: 1,
+    armorProps: {
+      slot: 3,
+      defense: 1,
+      toughness: 0,
+      material: 'leather',
+      preventsFreeze: true,
+    },
     solid: false,
     opaque: false,
     translucent: false,
@@ -2078,6 +2707,15 @@ const DEF_LIST: BlockDef[] = [
     conductive: false,
     movableByPiston: false,
   },
+
+  // =========================================================================
+  // Wave 1 Modular Minecraft 1.17 Expansion Slices (Blocks 111..252, Items 256..435)
+  // =========================================================================
+  ...buildRedstoneBlockDefs(),
+  ...buildCoreBlockDefs(),
+  ...buildCaves117BlockDefs(),
+  ...buildWorldBlockDefs(),
+  ...buildItemCatalogDefs(),
 ];
 
 const _defsById: Record<number, BlockDef> = {};
@@ -2101,7 +2739,9 @@ const PLACEABLE_BLOCKS: BlockDef[] = DEF_LIST.filter(
     !def.isItemOnly &&
     def.id !== BlockId.AIR &&
     def.id !== BlockId.BEDROCK &&
-    def.id !== BlockId.WATER,
+    def.id !== BlockId.WATER &&
+    def.id !== BlockId.LAVA &&
+    def.id !== BlockId.FIRE,
 );
 
 const CATALOG_ENTRIES: BlockDef[] = DEF_LIST.filter(
@@ -2109,7 +2749,9 @@ const CATALOG_ENTRIES: BlockDef[] = DEF_LIST.filter(
     !def.hiddenFromCatalog &&
     def.id !== BlockId.AIR &&
     def.id !== BlockId.BEDROCK &&
-    def.id !== BlockId.WATER,
+    def.id !== BlockId.WATER &&
+    def.id !== BlockId.LAVA &&
+    def.id !== BlockId.FIRE,
 );
 
 /** Returns all world-placeable blocks (excludes hidden internal states & item-only tools/materials). */
@@ -2131,16 +2773,23 @@ export function isSolid(id: number): boolean {
 }
 
 /**
- * State-aware collision check: open doors (`IRON_DOOR`, `OAK_DOOR`) and open
- * `IRON_TRAPDOOR` (`(meta & 0x04) !== 0`) are non-solid so entities pass through freely.
+ * State-aware collision check:
+ * - Open doors (`IRON_DOOR`, `OAK_DOOR`), open trapdoors (`IRON_TRAPDOOR`, `OAK_TRAPDOOR`),
+ *   and open fence gates (`OAK_FENCE_GATE`) with `(meta & 0x04) !== 0` are non-solid.
+ * - Fully tilted `BIG_DRIPLEAF` (`(meta & 0x0c) === 0x0c`) is non-solid so players drop through.
  */
 export function isBlockSolidAt(id: BlockId | number, meta: number): boolean {
   if (
     id === BlockId.IRON_DOOR ||
     id === BlockId.OAK_DOOR ||
-    id === BlockId.IRON_TRAPDOOR
+    id === BlockId.IRON_TRAPDOOR ||
+    id === BlockId.OAK_TRAPDOOR ||
+    id === BlockId.OAK_FENCE_GATE
   ) {
     return (meta & 0x04) === 0;
+  }
+  if (id === BlockId.BIG_DRIPLEAF && (meta & 0x0c) === 0x0c) {
+    return false;
   }
   return (_defsById[id] ?? AIR_DEF).solid;
 }
@@ -2165,9 +2814,30 @@ const INTERACTIVE_BLOCK_IDS = new Set<number>([
   BlockId.REPEATER,
   BlockId.COMPARATOR,
   BlockId.OAK_DOOR,
+  BlockId.OAK_TRAPDOOR,
+  BlockId.OAK_FENCE_GATE,
   BlockId.NOTE_BLOCK,
   BlockId.CHEST,
+  BlockId.TRAPPED_CHEST,
+  BlockId.BARREL,
   BlockId.HOPPER,
+  BlockId.DISPENSER,
+  BlockId.DROPPER,
+  BlockId.DAYLIGHT_DETECTOR,
+  BlockId.LECTERN,
+  BlockId.COMPOSTER,
+  BlockId.JUKEBOX,
+  BlockId.CAULDRON,
+  BlockId.CRAFTING_TABLE,
+  BlockId.FURNACE,
+  BlockId.BLAST_FURNACE,
+  BlockId.SMOKER,
+  BlockId.RED_BED,
+  BlockId.ANVIL,
+  BlockId.BREWING_STAND,
+  BlockId.STONECUTTER,
+  BlockId.ENCHANTING_TABLE,
+  BlockId.CAMPFIRE,
   BlockId.CAVE_VINES,
   BlockId.CANDLE,
   BlockId.AMETHYST_CANDLE,
@@ -2197,7 +2867,12 @@ export function isMovableByPiston(id: BlockId | number, meta: number): boolean {
  * - `LIGHTNING_ROD`: emits light 12 when energized by lightning (`(meta & 0x08) !== 0`), else 0.
  * - `CAVE_VINES`: emits light 14 when bearing Glow Berries (`(meta & 0x01) !== 0`), else 0.
  * - `CANDLE` variants: emit light `3 * ((meta & 0x03) + 1)` (3/6/9/12) when lit (`(meta & 0x04) !== 0`), else 0.
- * - Static emitters (including Amethyst buds/cluster `1/2/4/5`) fall back to `def.lightEmission`.
+ * - `FURNACE` / `BLAST_FURNACE` / `SMOKER`: emit light 13 when actively burning (`(meta & 0x08) !== 0`), else 0.
+ * - `CAMPFIRE`: emits light 15 when lit (`(meta & 0x04) === 0`), else 0.
+ * - `CAULDRON`: emits light 15 when filled with Lava (`(meta & 0x0c) === 0x08`), else 0.
+ * - Static emitters (`LAVA=15`, `FIRE=15`, `LANTERN=15`, `GLOWSTONE=15`, `JACK_O_LANTERN=15`,
+ *   `SOUL_TORCH=10`, `SOUL_LANTERN=10`, `GLOW_LICHEN=7`, `ENCHANTING_TABLE=7`, `MAGMA_BLOCK=3`,
+ *   `BREWING_STAND=1`, `SCULK_SENSOR=1`, Amethyst buds/cluster `1/2/4/5`) fall back to `def.lightEmission`.
  */
 export function getBlockLightEmission(id: BlockId | number, meta: number = 0): number {
   if (id === BlockId.REDSTONE_TORCH) {
@@ -2212,15 +2887,37 @@ export function getBlockLightEmission(id: BlockId | number, meta: number = 0): n
   if (isCandleBlock(id)) {
     return (meta & 0x04) !== 0 ? 3 * ((meta & 0x03) + 1) : 0;
   }
+  if (id === BlockId.FURNACE || id === BlockId.BLAST_FURNACE || id === BlockId.SMOKER) {
+    return (meta & 0x08) !== 0 ? 13 : 0;
+  }
+  if (id === BlockId.CAMPFIRE) {
+    return (meta & 0x04) === 0 ? 15 : 0;
+  }
+  if (id === BlockId.CAULDRON) {
+    return (meta & 0x0c) === 0x08 ? 15 : 0;
+  }
   return (_defsById[id] ?? AIR_DEF).lightEmission;
 }
 
-/** Returns true if the given ID is a non-placeable inventory item or tool (100..110). */
+/**
+ * State-aware light attenuation helper (0..15).
+ * Double slabs (`(meta & 3) === 2`) block all light (`15`), while `TINTED_GLASS`
+ * statically defines `lightFilter: 15` even though `opaque: false`.
+ */
+export function getBlockLightFilter(id: BlockId | number, meta: number = 0): number {
+  const def = _defsById[id] ?? AIR_DEF;
+  if (def.shape === 'slab' && (meta & 0x03) === 2) {
+    return 15;
+  }
+  return def.lightFilter;
+}
+
+/** Returns true if the given ID is a non-placeable inventory item, tool, armor, food, or potion. */
 export function isItemOnly(id: BlockId | number): boolean {
   return (_defsById[id] ?? AIR_DEF).isItemOnly === true;
 }
 
-/** Returns the maximum stack count for a block/item ID (default 64; tools/spyglass/gear = 1). */
+/** Returns the maximum stack count for a block/item ID (default 64; tools/armor/potions = 1; buckets/snowball/honey = 16). */
 export function getMaxStackSize(id: BlockId | number): number {
   return (_defsById[id] ?? AIR_DEF).maxStack ?? 64;
 }
@@ -2256,7 +2953,7 @@ export function isStairBlock(id: BlockId | number): boolean {
 }
 
 // =========================================================================
-// Phase 4 1.17 Caves & Cliffs Block Helpers
+// Phase 4 & MC 1.17 Block / Item Category & Gameplay Helpers
 // =========================================================================
 
 /**
@@ -2307,6 +3004,137 @@ export function isDripstone(id: BlockId | number): boolean {
 /** Returns true for `BlockId.POWDER_SNOW`. */
 export function isPowderSnow(id: BlockId | number): boolean {
   return id === BlockId.POWDER_SNOW;
+}
+
+/** Returns true for equippable armor pieces (`LEATHER_BOOTS` + Leather/Iron/Gold/Diamond armor). */
+export function isArmorItem(id: BlockId | number): boolean {
+  return (_defsById[id] ?? AIR_DEF).armorProps !== undefined;
+}
+
+/** Returns armor stats for `id`, or `undefined` if not an armor piece. */
+export function getArmorProps(id: BlockId | number): ArmorProps | undefined {
+  return (_defsById[id] ?? AIR_DEF).armorProps;
+}
+
+/** Returns true for tools/weapons with `toolProps` (pickaxes, axes, shovels, swords, hoes, shears). */
+export function isToolItem(id: BlockId | number): boolean {
+  return (_defsById[id] ?? AIR_DEF).toolProps !== undefined;
+}
+
+/** Returns tool/weapon stats for `id`, or `undefined` if not a tool. */
+export function getToolProps(id: BlockId | number): ToolProps | undefined {
+  return (_defsById[id] ?? AIR_DEF).toolProps;
+}
+
+/** Returns true for any edible food or drinkable item (foods, potions, milk bucket, honey bottle, glow berries). */
+export function isFoodOrDrink(id: BlockId | number): boolean {
+  return (_defsById[id] ?? AIR_DEF).foodProps !== undefined;
+}
+
+/** Returns food/drink stats for `id`, or `undefined` if not consumable. */
+export function getFoodProps(id: BlockId | number): FoodProps | undefined {
+  return (_defsById[id] ?? AIR_DEF).foodProps;
+}
+
+/** Returns true for doors and fence gates (`IRON_DOOR`, `OAK_DOOR`, `OAK_FENCE_GATE`). */
+export function isDoorOrGate(id: BlockId | number): boolean {
+  return (
+    id === BlockId.IRON_DOOR ||
+    id === BlockId.OAK_DOOR ||
+    id === BlockId.OAK_FENCE_GATE
+  );
+}
+
+/** Returns true for trapdoors (`IRON_TRAPDOOR`, `OAK_TRAPDOOR`). */
+export function isTrapdoorBlock(id: BlockId | number): boolean {
+  return id === BlockId.IRON_TRAPDOOR || id === BlockId.OAK_TRAPDOOR;
+}
+
+/** Returns true for all 4 pressure plates (Stone, Oak, Gold Light Weighted, Iron Heavy Weighted). */
+export function isPressurePlateBlock(id: BlockId | number): boolean {
+  return (
+    id === BlockId.PRESSURE_PLATE ||
+    id === BlockId.OAK_PRESSURE_PLATE ||
+    id === BlockId.LIGHT_WEIGHTED_PRESSURE_PLATE ||
+    id === BlockId.HEAVY_WEIGHTED_PRESSURE_PLATE
+  );
+}
+
+/** Returns true for all 4 rail blocks (`RAIL`, `POWERED_RAIL`, `DETECTOR_RAIL`, `ACTIVATOR_RAIL`). */
+export function isRailBlock(id: BlockId | number): boolean {
+  return (
+    id === BlockId.RAIL ||
+    id === BlockId.POWERED_RAIL ||
+    id === BlockId.DETECTOR_RAIL ||
+    id === BlockId.ACTIVATOR_RAIL
+  );
+}
+
+/** Returns true for Furnace variants (`FURNACE`, `BLAST_FURNACE`, `SMOKER`). */
+export function isFurnaceBlock(id: BlockId | number): boolean {
+  return (
+    id === BlockId.FURNACE ||
+    id === BlockId.BLAST_FURNACE ||
+    id === BlockId.SMOKER
+  );
+}
+
+/** Returns true for container blocks backed by slot-based `BlockEntityData`. */
+export function isContainerBlock(id: BlockId | number): boolean {
+  return (
+    id === BlockId.CHEST ||
+    id === BlockId.TRAPPED_CHEST ||
+    id === BlockId.BARREL ||
+    id === BlockId.HOPPER ||
+    id === BlockId.DISPENSER ||
+    id === BlockId.DROPPER ||
+    id === BlockId.FURNACE ||
+    id === BlockId.BLAST_FURNACE ||
+    id === BlockId.SMOKER ||
+    id === BlockId.BREWING_STAND
+  );
+}
+
+/** Returns true for fluid blocks (`WATER`, `LAVA`). */
+export function isFluidBlock(id: BlockId | number): boolean {
+  return id === BlockId.WATER || id === BlockId.LAVA;
+}
+
+/** Returns true for climbable blocks (`LADDER`, `CAVE_VINES`). */
+export function isClimbableBlock(id: BlockId | number): boolean {
+  return id === BlockId.LADDER || id === BlockId.CAVE_VINES;
+}
+
+/** Returns true for Jukebox music discs (`MUSIC_DISC_CAT`, `MUSIC_DISC_BLOCKS`, `MUSIC_DISC_PIGSTEP`). */
+export function isMusicDisc(id: BlockId | number): boolean {
+  return (
+    id === BlockId.MUSIC_DISC_CAT ||
+    id === BlockId.MUSIC_DISC_BLOCKS ||
+    id === BlockId.MUSIC_DISC_PIGSTEP
+  );
+}
+
+/** Returns true for potion bottles (`WATER_BOTTLE`, `AWKWARD_POTION`, `POTION_*`). */
+export function isPotionItem(id: BlockId | number): boolean {
+  return id >= BlockId.WATER_BOTTLE && id <= BlockId.POTION_SLOWNESS;
+}
+
+/** Returns blast resistance for explosion raycasting (falls back cleanly from hardness). */
+export function getBlastResistance(id: BlockId | number): number {
+  const def = _defsById[id] ?? AIR_DEF;
+  if (def.blastResistance !== undefined) return def.blastResistance;
+  if (def.hardness < 0) return 3600000;
+  return Math.max(0, def.hardness * 2);
+}
+
+/** Returns Furnace fuel burn ticks (`0` if item is not valid furnace fuel). */
+export function getFuelTicks(id: BlockId | number): number {
+  return (_defsById[id] ?? AIR_DEF).fuelTicks ?? 0;
+}
+
+/** Returns minimum tool harvest tier required to drop loot (`0` = bare hand). */
+export function getMinHarvestTier(id: BlockId | number): number {
+  return (_defsById[id] ?? AIR_DEF).minHarvestTier ?? 0;
 }
 
 /**

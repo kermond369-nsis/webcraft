@@ -1,4 +1,5 @@
 import type {
+  CameraMode,
   GameMode,
   OxidationSpeed,
   RedstoneSimState,
@@ -33,6 +34,7 @@ export interface DebugSnapshot {
   gameMode: GameMode;
   worldTick: number;
   worldTime?: number;
+  cameraMode?: CameraMode;
   isFlying?: boolean;
   isSneaking?: boolean;
   grounded?: boolean;
@@ -42,8 +44,24 @@ export interface DebugSnapshot {
   wearingSnowBoots?: boolean;
   /** Freezing progression in 0..1 when inside Powder Snow. */
   freezeProgress?: number;
+  /** Survival health (0..maxHealth). */
+  health?: number;
+  /** Survival max health (default 20). */
+  maxHealth?: number;
+  /** Survival food level (0..20). */
+  food?: number;
+  /** Underwater air ticks (0..300). */
+  air?: number;
+  /** Equipped total armor defense points (0..20). */
+  armor?: number;
+  /** Number of currently active status effects / buffs. */
+  activeEffectsCount?: number;
   /** Active Axolotl entity count in the world. */
   entityCount?: number;
+  /** Active dropped 3D ItemEntity count in the world. */
+  itemEntityCount?: number;
+  /** Active projectile / primed TNT / falling stalactite count in the world. */
+  projectileCount?: number;
   targetBlock: TargetBlockInfo | null;
   redstoneSim?: RedstoneSimState;
   weatherState?: WeatherState;
@@ -395,6 +413,72 @@ export class DebugOverlay {
         : '';
 
     const entityCount = snapshot.entityCount ?? 0;
+    const entityExtras: string[] = [];
+    if (snapshot.itemEntityCount !== undefined) {
+      entityExtras.push(`掉落物 ${snapshot.itemEntityCount}`);
+    }
+    if (snapshot.projectileCount !== undefined) {
+      entityExtras.push(`投射物 ${snapshot.projectileCount}`);
+    }
+    const entitiesVal =
+      entityExtras.length > 0
+        ? `美西螈 ${entityCount} · ${entityExtras.join(' · ')}`
+        : `${entityCount}`;
+    const entitiesKey = entityExtras.length > 0 ? 'Entities' : 'Entities (美西螈)';
+
+    const cameraLabels: Record<CameraMode, string> = {
+      first: '第一人称 (F5)',
+      third_back: '第三人称背后 (F5)',
+      third_front: '第三人称正面 (F5)',
+    };
+    const cameraRow =
+      snapshot.cameraMode !== undefined
+        ? `<div class="wc-debug-row"><span class="wc-debug-key">相机视角</span><span class="wc-debug-val">${cameraLabels[snapshot.cameraMode]}</span></div>`
+        : '';
+
+    const hasSurvivalTelemetry =
+      snapshot.health !== undefined ||
+      snapshot.food !== undefined ||
+      snapshot.air !== undefined ||
+      snapshot.armor !== undefined ||
+      snapshot.activeEffectsCount !== undefined;
+
+    let survivalRows = '';
+    if (hasSurvivalTelemetry) {
+      const parts: string[] = ['<div class="wc-debug-divider"></div>'];
+      if (snapshot.health !== undefined || snapshot.armor !== undefined) {
+        const hp = snapshot.health ?? 20;
+        const maxHp = Math.max(1, snapshot.maxHealth ?? 20);
+        const hpClass = hp <= 4 ? 'danger' : hp <= 10 ? 'warn' : 'good';
+        const armorNote =
+          snapshot.armor !== undefined ? ` · 护甲 ${Math.round(snapshot.armor)}` : '';
+        parts.push(
+          `<div class="wc-debug-row"><span class="wc-debug-key">生命 / 护甲</span><span class="wc-debug-val ${hpClass}">${hp.toFixed(1)}/${maxHp.toFixed(0)} HP${armorNote}</span></div>`,
+        );
+      }
+      if (snapshot.food !== undefined || snapshot.air !== undefined) {
+        const foodStr = snapshot.food !== undefined ? `${Math.round(snapshot.food)}/20` : '—';
+        const airVal = snapshot.air ?? 300;
+        const airPct = Math.round(Math.max(0, Math.min(1, airVal / 300)) * 100);
+        const airStr = snapshot.air !== undefined ? ` · 氧气 ${airPct}%` : '';
+        const vitalClass =
+          (snapshot.food !== undefined && snapshot.food <= 6) ||
+          (snapshot.air !== undefined && snapshot.air < 90)
+            ? 'warn'
+            : '';
+        parts.push(
+          `<div class="wc-debug-row"><span class="wc-debug-key">饱食 / 氧气</span><span class="wc-debug-val ${vitalClass}">${foodStr}${airStr}</span></div>`,
+        );
+      }
+      if (snapshot.activeEffectsCount !== undefined) {
+        const effClass = snapshot.activeEffectsCount > 0 ? 'accent' : '';
+        parts.push(
+          `<div class="wc-debug-row"><span class="wc-debug-key">状态效果</span><span class="wc-debug-val ${effClass}">${snapshot.activeEffectsCount} 个激活</span></div>`,
+        );
+      }
+      survivalRows = parts.join('');
+    }
+
     const backendClass = snapshot.renderStats.backend === 'WebGPU' ? 'good' : 'warn';
 
     this.leftCard.innerHTML = `
@@ -427,8 +511,8 @@ export class DebugOverlay {
         <span class="wc-debug-val">${snapshot.renderStats.triangles.toLocaleString()}</span>
       </div>
       <div class="wc-debug-row">
-        <span class="wc-debug-key">Entities (美西螈)</span>
-        <span class="wc-debug-val accent">${entityCount}</span>
+        <span class="wc-debug-key">${entitiesKey}</span>
+        <span class="wc-debug-val accent">${entitiesVal}</span>
       </div>
       <div class="wc-debug-divider"></div>
       <div class="wc-debug-row">
@@ -443,6 +527,7 @@ export class DebugOverlay {
         <span class="wc-debug-key">朝向 / 姿态</span>
         <span class="wc-debug-val">${formatCardinalDirection(snapshot.playerYaw)} (${yawDeg}°, ${pitchDeg}°)</span>
       </div>
+      ${cameraRow}
       <div class="wc-debug-row">
         <span class="wc-debug-key">物理状态</span>
         <span class="wc-debug-val">${stateStr}</span>
@@ -456,6 +541,7 @@ export class DebugOverlay {
         <span class="wc-debug-key">世界刻 (Tick)</span>
         <span class="wc-debug-val">${snapshot.worldTick}</span>
       </div>
+      ${survivalRows}
     `;
 
     // Target Block Inspector with Redstone + Copper + Phase 4 Caves inspection

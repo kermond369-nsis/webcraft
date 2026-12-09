@@ -6,6 +6,8 @@ export interface MobileControlsOptions {
   mode?: MobileControlsMode;
   onToggleInventory?: () => void;
   onToggleMenu?: () => void;
+  onCycleCamera?: () => void;
+  onDropItem?: () => void;
   onActiveChange?: (active: boolean) => void;
 }
 
@@ -24,13 +26,13 @@ export function isTouchCapableDevice(): boolean {
 }
 
 /**
- * Phase 4 Basic Mobile / Touch Controls Overlay:
+ * Phase 4+ Mobile / Touch Controls Overlay:
  * - Translucent artisanal dark-charcoal & brushed-copper touch controls
  * - Left-bottom 360° virtual analog thumbstick feeding `input.setVirtualMove(x, z)`
  * - Right-half touch-drag camera look pad feeding `input.addVirtualLook(dx, dy)`
  * - Ergonomic right-side action buttons: 跳 (Jump hold), 潜 (Sneak toggle),
- *   挖 (Mine hold), 用/放 (Interact/Place tap & Spyglass hold)
- * - Compact top-right 背包 (E) & 菜单 (Esc) buttons
+ *   挖 (Mine hold), 用/放 (Interact/Place tap & Spyglass/Eat hold)
+ * - Compact top-right 视角 (F5), 丢弃 (Q), 背包 (E) & 菜单 (Esc) buttons
  * - Supports `MobileControlsMode = 'auto' | 'on' | 'off'`
  */
 export class MobileControls {
@@ -38,6 +40,8 @@ export class MobileControls {
   private readonly input: InputManager;
   private readonly onToggleInventory?: () => void;
   private readonly onToggleMenu?: () => void;
+  private onCycleCamera?: () => void;
+  private onDropItem?: () => void;
   private readonly onActiveChange?: (active: boolean) => void;
 
   private readonly overlayEl: HTMLDivElement;
@@ -48,6 +52,8 @@ export class MobileControls {
   private readonly sneakBtn: HTMLButtonElement;
   private readonly mineBtn: HTMLButtonElement;
   private readonly useBtn: HTMLButtonElement;
+  private readonly cameraBtn: HTMLButtonElement;
+  private readonly dropBtn: HTMLButtonElement;
   private readonly invBtn: HTMLButtonElement;
   private readonly menuBtn: HTMLButtonElement;
 
@@ -73,6 +79,8 @@ export class MobileControls {
     this.mode = options.mode ?? 'auto';
     this.onToggleInventory = options.onToggleInventory;
     this.onToggleMenu = options.onToggleMenu;
+    this.onCycleCamera = options.onCycleCamera;
+    this.onDropItem = options.onDropItem;
     this.onActiveChange = options.onActiveChange;
 
     this.overlayEl = document.createElement('div');
@@ -82,6 +90,8 @@ export class MobileControls {
       <div class="wc-touch-look-pad" data-role="look-pad" aria-label="触控视角旋转区域"></div>
 
       <div class="wc-touch-top-actions">
+        <button type="button" class="wc-touch-pill" data-action="camera" aria-label="切换视角 (F5)" title="切换视角 (F5)">视角</button>
+        <button type="button" class="wc-touch-pill" data-action="drop" aria-label="丢弃物品 (Q)" title="丢弃物品 (Q)">丢弃</button>
         <button type="button" class="wc-touch-pill" data-action="inventory" aria-label="背包 (E)">背包</button>
         <button type="button" class="wc-touch-pill" data-action="menu" aria-label="菜单 (ESC)">菜单</button>
       </div>
@@ -125,6 +135,8 @@ export class MobileControls {
     this.useBtn = this.overlayEl.querySelector('[data-action="use"]') as HTMLButtonElement;
     this.jumpBtn = this.overlayEl.querySelector('[data-action="jump"]') as HTMLButtonElement;
     this.sneakBtn = this.overlayEl.querySelector('[data-action="sneak"]') as HTMLButtonElement;
+    this.cameraBtn = this.overlayEl.querySelector('[data-action="camera"]') as HTMLButtonElement;
+    this.dropBtn = this.overlayEl.querySelector('[data-action="drop"]') as HTMLButtonElement;
     this.invBtn = this.overlayEl.querySelector('[data-action="inventory"]') as HTMLButtonElement;
     this.menuBtn = this.overlayEl.querySelector('[data-action="menu"]') as HTMLButtonElement;
 
@@ -137,6 +149,19 @@ export class MobileControls {
     window.addEventListener('blur', this.handleWindowBlur);
 
     this.syncVisibility();
+  }
+
+  /** Optionally updates camera-cycle / drop-item callbacks after construction. */
+  public setActionCallbacks(callbacks: {
+    onCycleCamera?: () => void;
+    onDropItem?: () => void;
+  }): void {
+    if (callbacks.onCycleCamera !== undefined) {
+      this.onCycleCamera = callbacks.onCycleCamera;
+    }
+    if (callbacks.onDropItem !== undefined) {
+      this.onDropItem = callbacks.onDropItem;
+    }
   }
 
   public getMode(): MobileControlsMode {
@@ -424,7 +449,21 @@ export class MobileControls {
       this.input.triggerVirtualRightClick();
     });
 
-    // 7. Compact top-right Inventory (E) & Menu (Esc) buttons
+    // 7. Compact top-right Camera (F5), Drop (Q), Inventory (E) & Menu (Esc) buttons
+    this.cameraBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.cameraBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onCycleCamera?.();
+    });
+
+    this.dropBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.dropBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onDropItem?.();
+    });
+
     this.invBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.invBtn.addEventListener('click', (e) => {
       e.preventDefault();

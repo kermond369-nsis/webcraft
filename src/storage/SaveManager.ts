@@ -1,10 +1,25 @@
-import type { WorldSaveMeta } from '../core/types';
+import type {
+  InventorySlot,
+  RespawnPos,
+  SavedAxolotl,
+  SavedItemEntity,
+  SavedPlayerVitals,
+  SavedStatusEffect,
+  Vec3,
+  WorldSaveMeta,
+} from '../core/types';
+import { isValidStatusEffectId } from '../player/StatusEffects';
+import { BlockId, getMaxStackSize } from '../voxel/BlockRegistry';
 import { Chunk } from '../voxel/Chunk';
 
 export const DB_NAME = 'webcraft_db';
 export const DB_VERSION = 1;
 export const WORLDS_STORE = 'worlds';
 export const CHUNKS_STORE = 'chunks';
+
+const SAVED_INVENTORY_SIZE = 36;
+const SAVED_ARMOR_SIZE = 4;
+const MAX_SAVED_DROPPED_ITEMS = 512;
 
 export type ChunkCompressionEncoding = 'gzip' | 'raw';
 
@@ -16,6 +31,254 @@ interface StoredChunkRecord {
   encoding: ChunkCompressionEncoding;
   payload: Uint8Array;
   updatedAt: number;
+}
+
+function isFiniteVec3(v: unknown): v is Vec3 {
+  return (
+    Array.isArray(v) &&
+    v.length >= 3 &&
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2])
+  );
+}
+
+function cloneVec3(v: Vec3): Vec3 {
+  return [Number(v[0]), Number(v[1]), Number(v[2])];
+}
+
+function sanitizeSlot(slot: Partial<InventorySlot> | null | undefined): InventorySlot {
+  if (!slot) return { blockId: BlockId.AIR, count: 0 };
+  const id = Math.floor(Number(slot.blockId));
+  const rawCount = Math.floor(Number(slot.count));
+  if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(rawCount) || rawCount <= 0) {
+    return { blockId: BlockId.AIR, count: 0 };
+  }
+  const maxStack = getMaxStackSize(id);
+  return {
+    blockId: id,
+    count: Math.max(1, Math.min(maxStack, rawCount)),
+  };
+}
+
+function sanitizeVitals(raw: Partial<SavedPlayerVitals> | null | undefined): SavedPlayerVitals | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const maxHealth =
+    Number.isFinite(raw.maxHealth) && (raw.maxHealth as number) > 0
+      ? Math.min(40, Number(raw.maxHealth))
+      : 20;
+  const health = Number.isFinite(raw.health)
+    ? Math.max(0, Math.min(maxHealth, Number(raw.health)))
+    : maxHealth;
+  const foodLevel = Number.isFinite(raw.foodLevel)
+    ? Math.max(0, Math.min(20, Math.floor(Number(raw.foodLevel))))
+    : 20;
+  const saturation = Number.isFinite(raw.saturation)
+    ? Math.max(0, Math.min(foodLevel, Number(raw.saturation)))
+    : Math.min(foodLevel, 5);
+  const exhaustion = Number.isFinite(raw.exhaustion)
+    ? Math.max(0, Math.min(40, Number(raw.exhaustion)))
+    : 0;
+  const air = Number.isFinite(raw.air)
+    ? Math.max(0, Math.min(300, Math.floor(Number(raw.air))))
+    : 300;
+  const fireTicks = Number.isFinite(raw.fireTicks)
+    ? Math.max(0, Math.floor(Number(raw.fireTicks)))
+    : 0;
+  const freezeTicks = Number.isFinite(raw.freezeTicks)
+    ? Math.max(0, Math.min(140, Math.floor(Number(raw.freezeTicks))))
+    : 0;
+  const absorption = Number.isFinite(raw.absorption)
+    ? Math.max(0, Math.min(16, Number(raw.absorption)))
+    : 0;
+
+  return {
+    health,
+    maxHealth,
+    absorption,
+    foodLevel,
+    saturation,
+    exhaustion,
+    air,
+    fireTicks,
+    freezeTicks,
+  };
+}
+
+function sanitizeStatusEffects(
+  raw: readonly (Partial<SavedStatusEffect> & { remainingTicks?: number })[] | null | undefined,
+): SavedStatusEffect[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SavedStatusEffect[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || !isValidStatusEffectId(entry.id)) continue;
+    const rawTicks = entry.durationTicks ?? entry.remainingTicks;
+    const durationTicks = Math.floor(Number(rawTicks));
+    if (!Number.isFinite(durationTicks) || durationTicks <= 0) continue;
+    const amplifier = Number.isFinite(entry.amplifier)
+      ? Math.max(0, Math.min(255, Math.floor(Number(entry.amplifier))))
+      : 0;
+    out.push({ id: entry.id, durationTicks, amplifier });
+  }
+  return out;
+}
+
+function sanitizeDroppedItems(
+  raw: readonly Partial<SavedItemEntity>[] | null | undefined,
+): SavedItemEntity[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SavedItemEntity[] = [];
+  const limit = Math.min(raw.length, MAX_SAVED_DROPPED_ITEMS);
+  for (let i = 0; i < limit; i++) {
+    const entry = raw[i];
+    if (!entry || !isFiniteVec3(entry.pos)) continue;
+    const itemId = Math.floor(Number(entry.itemId));
+    const count = Math.floor(Number(entry.count));
+    if (!Number.isFinite(itemId) || itemId <= 0 || !Number.isFinite(count) || count <= 0) {
+      continue;
+    }
+    const maxStack = getMaxStackSize(itemId);
+    const id =
+      typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : `it_save_${i + 1}`;
+    const ageTicks = Number.isFinite(entry.ageTicks)
+      ? Math.max(0, Math.floor(Number(entry.ageTicks)))
+      : 0;
+    const item: SavedItemEntity = {
+      id,
+      itemId,
+      count: Math.max(1, Math.min(maxStack, count)),
+      pos: cloneVec3(entry.pos),
+      ageTicks,
+    };
+    if (isFiniteVec3(entry.vel)) {
+      item.vel = cloneVec3(entry.vel);
+    }
+    if (Number.isFinite(entry.pickupDelayTicks)) {
+      item.pickupDelayTicks = Math.max(0, Math.floor(Number(entry.pickupDelayTicks)));
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function sanitizeRespawnPos(raw: RespawnPos | Vec3 | null | undefined): RespawnPos | undefined {
+  if (!raw) return undefined;
+  if (isFiniteVec3(raw)) {
+    return { pos: cloneVec3(raw) };
+  }
+  if (typeof raw === 'object' && isFiniteVec3(raw.pos)) {
+    const out: RespawnPos = { pos: cloneVec3(raw.pos) };
+    if (isFiniteVec3(raw.bedPos)) {
+      out.bedPos = cloneVec3(raw.bedPos);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function sanitizeEntities(
+  raw: readonly SavedAxolotl[] | null | undefined,
+): SavedAxolotl[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SavedAxolotl[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const e = raw[i];
+    if (!e || !isFiniteVec3(e.pos)) continue;
+    out.push({
+      id: typeof e.id === 'string' && e.id.length > 0 ? e.id : `ax_save_${i + 1}`,
+      pos: cloneVec3(e.pos),
+      yaw: Number.isFinite(e.yaw) ? Number(e.yaw) : 0,
+      morph: e.morph,
+      inWater: e.inWater === true,
+    });
+  }
+  return out;
+}
+
+/**
+ * Sanitizes and deep-clones `WorldSaveMeta` for both IndexedDB writes and backward-compatible
+ * v1 reads:
+ * - Strictly preserves 36-slot `inventory`
+ * - Normalizes 4-slot `armor` and auto-migrates legacy `wearingSnowBoots === true` into slot 3
+ * - Keeps `wearingSnowBoots` synced with `armor[3]`
+ * - Safely normalizes optional `vitals`, `statusEffects`, `droppedItems`, `respawnPos`, `entities`
+ */
+export function sanitizeWorldSaveMeta(meta: WorldSaveMeta): WorldSaveMeta {
+  const inventory: InventorySlot[] = Array.from({ length: SAVED_INVENTORY_SIZE }, (_, i) =>
+    sanitizeSlot(Array.isArray(meta.inventory) ? meta.inventory[i] : undefined),
+  );
+
+  let armor: InventorySlot[] | undefined;
+  if (Array.isArray(meta.armor)) {
+    armor = Array.from({ length: SAVED_ARMOR_SIZE }, (_, i) => sanitizeSlot(meta.armor?.[i]));
+  } else if (meta.wearingSnowBoots === true) {
+    // Seamless legacy Phase 4 save migration -> armor slot 3 (boots)
+    armor = [
+      { blockId: BlockId.AIR, count: 0 },
+      { blockId: BlockId.AIR, count: 0 },
+      { blockId: BlockId.AIR, count: 0 },
+      { blockId: BlockId.LEATHER_BOOTS, count: 1 },
+    ];
+  }
+
+  const wearingSnowBoots = armor
+    ? armor[3].blockId === BlockId.LEATHER_BOOTS && armor[3].count > 0
+    : meta.wearingSnowBoots === true;
+
+  const vitals = sanitizeVitals(meta.vitals);
+  const statusEffects = sanitizeStatusEffects(meta.statusEffects);
+  const droppedItems = sanitizeDroppedItems(meta.droppedItems);
+  const respawnPos = sanitizeRespawnPos(meta.respawnPos);
+  const entities = sanitizeEntities(meta.entities);
+
+  const scheduledTicks = Array.isArray(meta.scheduledTicks)
+    ? meta.scheduledTicks.map((tick) => ({
+        ...tick,
+        payload: tick.payload ? { ...tick.payload } : undefined,
+      }))
+    : [];
+
+  const sanitized: WorldSaveMeta = {
+    ...meta,
+    playerPos: isFiniteVec3(meta.playerPos) ? cloneVec3(meta.playerPos) : [0, 20, 0],
+    inventory,
+    scheduledTicks,
+    wearingSnowBoots,
+  };
+
+  if (armor !== undefined) {
+    sanitized.armor = armor;
+  } else {
+    delete sanitized.armor;
+  }
+  if (vitals !== undefined) {
+    sanitized.vitals = vitals;
+  } else {
+    delete sanitized.vitals;
+  }
+  if (statusEffects !== undefined) {
+    sanitized.statusEffects = statusEffects;
+  } else {
+    delete sanitized.statusEffects;
+  }
+  if (droppedItems !== undefined) {
+    sanitized.droppedItems = droppedItems;
+  } else {
+    delete sanitized.droppedItems;
+  }
+  if (respawnPos !== undefined) {
+    sanitized.respawnPos = respawnPos;
+  } else {
+    delete sanitized.respawnPos;
+  }
+  if (entities !== undefined) {
+    sanitized.entities = entities;
+  } else {
+    delete sanitized.entities;
+  }
+
+  return sanitized;
 }
 
 /** Formats the composite IndexedDB key for a chunk record. */
@@ -90,7 +353,8 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
  * IndexedDB persistence layer for WebCraft (`webcraft_db` v1).
  *
  * Object stores:
- * - `worlds` (keyPath: `'id'`): stores `WorldSaveMeta` including `scheduledTicks`
+ * - `worlds` (keyPath: `'id'`): stores `WorldSaveMeta` including `scheduledTicks`,
+ *   optional `vitals`, 4-slot `armor`, `statusEffects`, `droppedItems`, and `respawnPos`
  * - `chunks` (keyPath: `'key'`, format `${worldId}:${cx}:${cz}`): stores gzip-compressed
  *   binary `Chunk.serializeRaw()` payloads (`blocks`, `meta`, optional `power`, `blockEntities`).
  */
@@ -160,27 +424,14 @@ export class SaveManager {
     const result = await requestToPromise<WorldSaveMeta | undefined>(store.get(worldId));
     if (!result) return null;
 
-    // Ensure scheduledTicks is always present for Phase 2 compatibility
-    return {
-      ...result,
-      scheduledTicks: Array.isArray(result.scheduledTicks) ? result.scheduledTicks : [],
-    };
+    return sanitizeWorldSaveMeta(result);
   }
 
   public async saveWorldMeta(meta: WorldSaveMeta): Promise<void> {
     const db = await this.ensureDb();
     const record: WorldSaveMeta = {
-      ...meta,
+      ...sanitizeWorldSaveMeta(meta),
       updatedAt: Date.now(),
-      playerPos: [meta.playerPos[0], meta.playerPos[1], meta.playerPos[2]],
-      inventory: meta.inventory.map((slot) => ({
-        blockId: slot.blockId,
-        count: slot.count,
-      })),
-      scheduledTicks: (meta.scheduledTicks ?? []).map((tick) => ({
-        ...tick,
-        payload: tick.payload ? { ...tick.payload } : undefined,
-      })),
     };
 
     const tx = db.transaction(WORLDS_STORE, 'readwrite');
@@ -195,10 +446,7 @@ export class SaveManager {
       tx.objectStore(WORLDS_STORE).getAll(),
     );
     return worlds
-      .map((w) => ({
-        ...w,
-        scheduledTicks: Array.isArray(w.scheduledTicks) ? w.scheduledTicks : [],
-      }))
+      .map((w) => sanitizeWorldSaveMeta(w))
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 

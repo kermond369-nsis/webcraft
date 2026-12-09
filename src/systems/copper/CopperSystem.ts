@@ -41,6 +41,7 @@ import {
   BlockId,
   getBaseOxidationId,
   getBlockDef,
+  getToolProps,
   isCopperBlock,
   isOxidizableCopper,
   isWaxedCopper,
@@ -354,7 +355,7 @@ export function getCopperDebugInfo(blockId: BlockId | number): CopperDebugInfo |
 
 /**
  * Returns a localized crosshair interaction hint when aiming at a Copper block while holding
- * Honeycomb (`HONEYCOMB`) or Copper Axe (`COPPER_AXE`), or `undefined` if no action applies.
+ * Honeycomb (`HONEYCOMB`) or any Axe, or `undefined` if no action applies.
  */
 export function getCopperInteractionHint(
   targetBlockId: BlockId | number,
@@ -366,7 +367,7 @@ export function getCopperInteractionHint(
   if (heldItemId === BlockId.HONEYCOMB && !def.waxed && def.waxedVariantId !== undefined) {
     return '右键 涂蜡防氧化';
   }
-  if (heldItemId === BlockId.COPPER_AXE) {
+  if (getToolProps(heldItemId)?.kind === 'axe') {
     if (def.waxed && def.unwaxedVariantId !== undefined) {
       return '右键 刮除涂蜡';
     }

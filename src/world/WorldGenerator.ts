@@ -50,6 +50,9 @@ const GEODE_SEARCH_PAD = 8; // Covers max radius 6.5 + 1-voxel worker skirt
 /** Subterranean aquifer flood ceiling: deep cavern pockets at Y <= -34 fill with WATER. */
 const AQUIFER_WATER_Y = -34;
 
+/** Deep subterranean lava lake ceiling: non-water caves at Y <= -54 flood with LAVA (always above bedrock floor Y=-64..-61). */
+const LAVA_LAKE_Y = -54;
+
 /** Alpine snowline elevation: peaks at surfaceY >= 30 receive SNOW_BLOCK & POWDER_SNOW drifts. */
 const SNOW_PEAK_MIN_Y = 30;
 
@@ -61,12 +64,15 @@ const DIR6_X = [0, 1, 0, -1, 0, 0] as const;
 const DIR6_Y = [0, 0, 0, 0, 1, -1] as const;
 const DIR6_Z = [-1, 0, 1, 0, 0, 0] as const;
 
+type TreeSpecies = 'oak' | 'birch' | 'spruce';
+
 interface TreeSpec {
   tx: number;
   tz: number;
   baseY: number;
   trunkHeight: number;
   canopySeed: number;
+  species: TreeSpecies;
 }
 
 /** Deterministic specification for a single hollow subterranean Amethyst Geode. */
@@ -91,6 +97,10 @@ function isNaturalCaveRock(id: BlockId): boolean {
   return (
     id === BlockId.STONE ||
     id === BlockId.DEEPSLATE ||
+    id === BlockId.TUFF ||
+    id === BlockId.GRANITE ||
+    id === BlockId.DIORITE ||
+    id === BlockId.ANDESITE ||
     id === BlockId.DIRT ||
     id === BlockId.GRAVEL ||
     id === BlockId.DRIPSTONE_BLOCK
@@ -118,11 +128,14 @@ function computeDripstoneThickness(
 }
 
 /**
- * Deterministic world generator producing rolling overworld landscapes,
- * alpine snowy peaks with Powder Snow drifts, coastal beaches, shallow lakes,
- * stratified stone/deepslate geology, ore veins, multi-layer Cheese + Spaghetti
- * cave networks with pillars & deep Aquifers, cross-chunk Hollow Amethyst Geodes,
- * Karst Dripstone Caves, Lush Glow-Berry Cave Vines, and oak trees.
+ * Deterministic world generator producing Minecraft 1.17 landscapes:
+ * rolling meadows, birch groves, spruce taigas, alpine snowy peaks with Powder Snow &
+ * frozen Ice ponds, coastal beaches & cactus/sugar-cane edges, stratified stone/deepslate
+ * with Tuff/Granite/Diorite/Andesite blobs, full 1.17 ore strata (Coal/Copper/Iron/Gold/
+ * Lapis/Redstone/Diamond/Emerald + Deepslate variants), multi-layer Cheese + Spaghetti
+ * cave networks with deep Water Aquifers & Lava Lakes, cross-chunk Hollow Amethyst Geodes,
+ * Karst Dripstone Caves, and full 1.17 Lush Caves (Moss, Azalea, Dripleaf, Spore Blossom,
+ * Glow Lichen, Rooted Dirt & Cave Vines).
  */
 export class WorldGenerator {
   public readonly seed: number;
@@ -133,6 +146,7 @@ export class WorldGenerator {
   private readonly detailNoise: SimplexNoise;
   private readonly ridgeNoise: SimplexNoise;
   private readonly biomeNoise: SimplexNoise;
+  private readonly tempNoise: SimplexNoise;
   private readonly caveTunnelA: SimplexNoise;
   private readonly caveTunnelB: SimplexNoise;
   private readonly caveCheese: SimplexNoise;
@@ -144,6 +158,11 @@ export class WorldGenerator {
   private readonly oreIronNoise: SimplexNoise;
   private readonly oreRedstoneNoise: SimplexNoise;
   private readonly oreCopperNoise: SimplexNoise;
+  private readonly oreGoldNoise: SimplexNoise;
+  private readonly oreDiamondNoise: SimplexNoise;
+  private readonly oreLapisNoise: SimplexNoise;
+  private readonly oreEmeraldNoise: SimplexNoise;
+  private readonly stoneBlobNoise: SimplexNoise;
   private readonly gravelNoise: SimplexNoise;
   private readonly strataNoise: SimplexNoise;
 
@@ -155,6 +174,7 @@ export class WorldGenerator {
     this.detailNoise      = new SimplexNoise(this.seedInt ^ 0x85ebca6b);
     this.ridgeNoise       = new SimplexNoise(this.seedInt ^ 0xc2b2ae35);
     this.biomeNoise       = new SimplexNoise(this.seedInt ^ 0x27d4eb2d);
+    this.tempNoise        = new SimplexNoise(this.seedInt ^ 0x4f1bbcdc);
     this.caveTunnelA      = new SimplexNoise(this.seedInt ^ 0x165667b1);
     this.caveTunnelB      = new SimplexNoise(this.seedInt ^ 0x9e3779b9);
     this.caveCheese       = new SimplexNoise(this.seedInt ^ 0x7f4a7c15);
@@ -166,6 +186,11 @@ export class WorldGenerator {
     this.oreIronNoise     = new SimplexNoise(this.seedInt ^ 0x3c6ef372);
     this.oreRedstoneNoise = new SimplexNoise(this.seedInt ^ 0xb504f333);
     this.oreCopperNoise   = new SimplexNoise(this.seedInt ^ 0xe7037ed1);
+    this.oreGoldNoise     = new SimplexNoise(this.seedInt ^ 0x91e10da5);
+    this.oreDiamondNoise  = new SimplexNoise(this.seedInt ^ 0x2f6e2b1d);
+    this.oreLapisNoise    = new SimplexNoise(this.seedInt ^ 0x71374491);
+    this.oreEmeraldNoise  = new SimplexNoise(this.seedInt ^ 0x3956c25b);
+    this.stoneBlobNoise   = new SimplexNoise(this.seedInt ^ 0x59f111f1);
     this.gravelNoise      = new SimplexNoise(this.seedInt ^ 0xa54ff53a);
     this.strataNoise      = new SimplexNoise(this.seedInt ^ 0x6a09e667);
   }
@@ -488,10 +513,11 @@ export class WorldGenerator {
     precomputedAquifer?: number,
     precomputedSnowDrift?: number,
     chunkGeodes?: readonly GeodeSpec[],
+    precomputedTemp?: number,
   ): BlockId {
     if (wy < MIN_Y || wy > MAX_Y) return BlockId.AIR;
 
-    // Bedrock base layer: solid at Y=-64, jagged at Y=-63..-62
+    // Bedrock base layer: 100% solid at Y=-64 (NEVER carved), jagged at Y=-63..-62
     if (wy === MIN_Y) return BlockId.BEDROCK;
     if (wy === MIN_Y + 1 && hash3D(this.seedInt ^ 0x11, wx, wy, wz) < 0.68) return BlockId.BEDROCK;
     if (wy === MIN_Y + 2 && hash3D(this.seedInt ^ 0x22, wx, wy, wz) < 0.30) return BlockId.BEDROCK;
@@ -512,17 +538,31 @@ export class WorldGenerator {
 
     const surfaceY = precomputedSurfaceY ?? this.getSurfaceHeight(wx, wz);
 
-    // Above terrain surface: fill shallow basins with water up to SEA_LEVEL
+    // Above terrain surface: fill shallow basins with water up to SEA_LEVEL (freezing top layer to ICE in cold regions)
     if (wy > surfaceY) {
-      return wy <= SEA_LEVEL ? BlockId.WATER : BlockId.AIR;
+      if (wy <= SEA_LEVEL) {
+        if (wy === SEA_LEVEL) {
+          const temp = precomputedTemp ?? this.tempNoise.noise2D(wx * 0.0045, wz * 0.0045);
+          if (temp < -0.22) {
+            return BlockId.ICE;
+          }
+        }
+        return BlockId.WATER;
+      }
+      return BlockId.AIR;
     }
 
     const aquiferVal = precomputedAquifer ?? this.getAquiferValue(wx, wz);
 
-    // Carve interconnected 3D caves (flooding deep pockets Y <= -34 inside aquifer regions with WATER)
+    // Carve interconnected 3D caves:
+    // - Deep flooded aquifer regions (Y <= -34, aquiferVal > 0) fill with WATER
+    // - Deep dry caverns (Y <= -54, wy >= MIN_Y + 4) fill with glowing LAVA lakes!
     if (this.isCaveAt(wx, wy, wz, surfaceY, aquiferVal)) {
       if (wy <= AQUIFER_WATER_Y && aquiferVal > 0.0) {
         return BlockId.WATER;
+      }
+      if (wy <= LAVA_LAKE_Y && wy > MIN_Y + 3) {
+        return BlockId.LAVA;
       }
       return BlockId.AIR;
     }
@@ -531,8 +571,14 @@ export class WorldGenerator {
 
     // Surface & shallow sub-surface strata
     if (surfaceY <= SEA_LEVEL + 1) {
-      // Coastal beach & shallow lake bed
+      // Coastal beach & shallow lake bed (with natural underwater CLAY & GRAVEL lenses)
       if (depth <= 2) {
+        if (surfaceY <= SEA_LEVEL - 2 && depth === 0) {
+          const clayVal = this.gravelNoise.noise2D(wx * 0.095 + 31.2, wz * 0.095 - 17.6);
+          if (clayVal > 0.42) {
+            return BlockId.CLAY;
+          }
+        }
         if (surfaceY <= SEA_LEVEL - 4 && this.gravelNoise.noise2D(wx * 0.08, wz * 0.08) > 0.25) {
           return BlockId.GRAVEL;
         }
@@ -585,64 +631,125 @@ export class WorldGenerator {
     const transitionY = strataBase + (hash3D(this.seedInt ^ 0x33, wx, wy, wz) - 0.5) * 3.0;
     const isDeepslate = wy < transitionY;
 
-    // Underground ore veins & gravel pockets inside stone/deepslate
-    if (wy >= -16 && wy <= surfaceY - 3) {
-      // Coal ore veins: abundant in upper stone & hillside caves
-      const coal = this.oreCoalNoise.noise3D(wx * 0.135, wy * 0.135, wz * 0.135);
-      if (coal > 0.67) {
-        return BlockId.COAL_ORE;
+    // =========================================================================
+    // Full Minecraft 1.17 Underground Ore Strata (Stone & Deepslate Variants)
+    // =========================================================================
+
+    // 1. Emerald Ore (rare gems in highland mountains: surfaceY >= 28, Y = -24..48)
+    if (surfaceY >= 28 && wy >= -24 && wy <= 48 && wy <= surfaceY - 3) {
+      const emerald = this.oreEmeraldNoise.noise3D(wx * 0.22 + 19.3, wy * 0.22 - 7.1, wz * 0.22 + 43.9);
+      if (emerald > 0.915) {
+        return isDeepslate ? BlockId.DEEPSLATE_EMERALD_ORE : BlockId.EMERALD_ORE;
       }
     }
 
+    // 2. Diamond Ore (deepslate + rare lower-stone strata: Y = -60..15, peaking Y = -58..-36)
+    if (wy >= -60 && wy <= 15 && wy <= surfaceY - 3) {
+      const diamond = this.oreDiamondNoise.noise3D(wx * 0.18 - 83.1, wy * 0.18 + 29.7, wz * 0.18 - 41.3);
+      const diamondThresh = wy <= -36 ? 0.905 : wy < 0 ? 0.93 : 0.945;
+      if (diamond > diamondThresh) {
+        return isDeepslate ? BlockId.DEEPSLATE_DIAMOND_ORE : BlockId.DIAMOND_ORE;
+      }
+    }
+
+    // 3. Coal Ore (upper stone & hillside caves: Y = -16..surfaceY-3)
+    if (wy >= -16 && wy <= surfaceY - 3) {
+      const coal = this.oreCoalNoise.noise3D(wx * 0.135, wy * 0.135, wz * 0.135);
+      if (coal > 0.69) {
+        return isDeepslate ? BlockId.DEEPSLATE_COAL_ORE : BlockId.COAL_ORE;
+      }
+    }
+
+    // 4. Copper Ore (1.17 abundant veins in upper stone Y=0..54 peaking Y=16..46, & deepslate Y=-48..-1)
     if (wy >= -48 && wy <= 54 && wy <= surfaceY - 2) {
-      // Abundant 1.17 Copper Ore veins: large clusters in upper stone (Y=0..54, peaking Y=16..46)
-      // and Deepslate Copper Ore veins in deepslate (Y=-48..-1)
       const copper = this.oreCopperNoise.noise3D(
         wx * 0.11 + 29.4,
         wy * 0.11 - 51.8,
         wz * 0.11 + 13.7,
       );
       const copperThreshold =
-        wy >= 16 && wy <= 46 ? 0.625 : wy >= 0 ? 0.67 : 0.685;
+        wy >= 16 && wy <= 46 ? 0.635 : wy >= 0 ? 0.68 : 0.70;
       if (copper > copperThreshold) {
         return isDeepslate ? BlockId.DEEPSLATE_COPPER_ORE : BlockId.COPPER_ORE;
       }
     }
 
-    if (wy >= -56 && wy <= 26) {
-      // Iron ore veins: spans both stone and deepslate cave strata
+    // 5. Iron Ore (spans stone & deepslate cave strata: Y = -56..40)
+    if (wy >= -56 && wy <= 40 && wy <= surfaceY - 3) {
       const iron = this.oreIronNoise.noise3D(wx * 0.155 + 71.2, wy * 0.155, wz * 0.155 - 39.8);
-      if (iron > 0.705) {
-        return BlockId.IRON_ORE;
+      if (iron > 0.72) {
+        return isDeepslate ? BlockId.DEEPSLATE_IRON_ORE : BlockId.IRON_ORE;
       }
     }
 
+    // 6. Gold Ore (deep stone & deepslate: Y = -58..12, peaking Y = -40..-10)
     if (wy >= -58 && wy <= 12) {
-      // Redstone crystal ore veins: deep stone (Y=0..12) and deepslate (Y=-58..-1)
+      const gold = this.oreGoldNoise.noise3D(wx * 0.165 + 47.6, wy * 0.165 - 63.2, wz * 0.165 + 11.4);
+      const goldThresh = wy >= -40 && wy <= -10 ? 0.86 : 0.885;
+      if (gold > goldThresh) {
+        return isDeepslate ? BlockId.DEEPSLATE_GOLD_ORE : BlockId.GOLD_ORE;
+      }
+    }
+
+    // 7. Lapis Lazuli Ore (mid-deep strata: Y = -48..12, peaking Y = -24..4)
+    if (wy >= -48 && wy <= 12) {
+      const lapis = this.oreLapisNoise.noise3D(wx * 0.16 - 21.8, wy * 0.16 + 44.5, wz * 0.16 - 79.2);
+      const lapisThresh = wy >= -24 && wy <= 4 ? 0.865 : 0.89;
+      if (lapis > lapisThresh) {
+        return isDeepslate ? BlockId.DEEPSLATE_LAPIS_ORE : BlockId.LAPIS_ORE;
+      }
+    }
+
+    // 8. Redstone Ore (deep stone Y=0..12 & deepslate Y=-58..-1)
+    if (wy >= -58 && wy <= 12) {
       const redstone = this.oreRedstoneNoise.noise3D(
         wx * 0.165 - 43.7,
         wy * 0.165 + 17.3,
         wz * 0.165 + 61.9,
       );
-      if (redstone > 0.71) {
+      if (redstone > 0.74) {
         return isDeepslate ? BlockId.DEEPSLATE_REDSTONE_ORE : BlockId.REDSTONE_ORE;
       }
     }
 
+    // 9. Gravel lenses (+ Andesite pockets on opposite lobe of the same noise channel for speed)
     if (wy >= -36 && wy <= surfaceY - 4) {
-      // Scattered gravel lenses underground
       const grav = this.gravelNoise.noise3D(wx * 0.095 - 19.4, wy * 0.12, wz * 0.095 + 53.1);
-      if (grav > 0.72) {
+      if (grav > 0.73) {
         return BlockId.GRAVEL;
+      }
+      if (!isDeepslate && wy >= 0 && grav < -0.66) {
+        return BlockId.ANDESITE;
       }
     }
 
-    return isDeepslate ? BlockId.DEEPSLATE : BlockId.STONE;
+    // 10. 1.17 Stone & Deepslate Geological Blobs (TUFF in Deepslate; GRANITE/DIORITE in Stone)
+    if (isDeepslate) {
+      if (wy >= -58 && wy <= 2) {
+        const tuff = this.stoneBlobNoise.noise3D(wx * 0.075, wy * 0.09, wz * 0.075);
+        if (tuff > 0.62) {
+          return BlockId.TUFF;
+        }
+      }
+      return BlockId.DEEPSLATE;
+    }
+
+    if (wy >= 0 && wy <= surfaceY - 3) {
+      const blob = this.stoneBlobNoise.noise3D(wx * 0.068, wy * 0.085, wz * 0.068);
+      if (blob > 0.64) {
+        return BlockId.GRANITE;
+      }
+      if (blob < -0.64) {
+        return BlockId.DIORITE;
+      }
+    }
+
+    return BlockId.STONE;
   }
 
   /**
-   * Determines whether jittered tree grid cell `(gx, gz)` hosts a deterministic oak tree,
-   * and returns its exact trunk/canopy specification if valid.
+   * Determines whether jittered tree grid cell `(gx, gz)` hosts a deterministic
+   * Oak, Birch, or Spruce tree, and returns its exact trunk/canopy specification if valid.
    *
    * Because tree placement depends ONLY on `(seed, gx, gz)` and deterministic terrain/cave
    * queries, adjacent chunks compute identical overlapping canopies with zero border seams.
@@ -676,8 +783,27 @@ export class WorldGenerator {
       return null;
     }
 
-    const trunkHeight = 4 + (hash2DInt(this.seedInt ^ 0x41c64e6d, tx, tz) % 3); // 4..6 blocks
-    if (surfaceY + trunkHeight + 2 > MAX_Y) {
+    // Regional biome species selection: Spruce in cool taigas/highlands, Birch in bright groves, Oak elsewhere
+    const temp = this.tempNoise.noise2D(tx * 0.0045, tz * 0.0045);
+    const speciesRoll = hash2D(this.seedInt ^ 0x7c9d2e41, tx, tz);
+    let species: TreeSpecies;
+    if (temp < -0.16 || surfaceY >= 25) {
+      species = speciesRoll < 0.82 ? 'spruce' : 'oak';
+    } else if (temp > 0.18 && forestDensity > -0.05) {
+      species = speciesRoll < 0.72 ? 'birch' : 'oak';
+    } else {
+      species = speciesRoll < 0.18 ? 'birch' : 'oak';
+    }
+
+    const hRand = hash2DInt(this.seedInt ^ 0x41c64e6d, tx, tz);
+    const trunkHeight =
+      species === 'spruce'
+        ? 6 + (hRand % 3) // 6..8 tall alpine conifers
+        : species === 'birch'
+          ? 5 + (hRand % 3) // 5..7 slender birches
+          : 4 + (hRand % 3); // 4..6 classic oaks
+
+    if (surfaceY + trunkHeight + 3 > MAX_Y) {
       return null;
     }
 
@@ -687,14 +813,15 @@ export class WorldGenerator {
       baseY: surfaceY + 1,
       trunkHeight,
       canopySeed: hash2DInt(this.seedInt ^ 0x1337beef, tx, tz),
+      species,
     };
   }
 
   /**
-   * Populates a Chunk (`16 × 128 × 16`) with deterministic terrain, alpine snow & powder snow,
-   * multi-layer caves with pillars & deep aquifers, cross-chunk hollow Amethyst Geodes with
-   * inward-facing buds/clusters, Karst Dripstone Caves, Lush Glow-Berry Cave Vines, ores,
-   * water, and oak trees.
+   * Populates a Chunk (`16 × 128 × 16`) with deterministic Minecraft 1.17 terrain,
+   * alpine snow/powder-snow & frozen ponds, deep Water Aquifers & Lava Lakes,
+   * full 1.17 ores & stone strata, cross-chunk hollow Amethyst Geodes, Karst Dripstone Caves,
+   * full Lush Caves, Oak/Birch/Spruce forests, and surface flora.
    *
    * Marks `chunk.generated = true` and leaves `chunk.dirtySave = false`.
    */
@@ -702,22 +829,28 @@ export class WorldGenerator {
     const baseX = chunk.cx * CHUNK_SIZE;
     const baseZ = chunk.cz * CHUNK_SIZE;
 
-    // 1. Precompute 16×16 surface heightmap and intersecting Amethyst Geodes for this chunk
+    // 1. Precompute 16×16 surface heightmap, temperature map, and intersecting Amethyst Geodes
     const heights = new Int16Array(CHUNK_SIZE * CHUNK_SIZE);
+    const temps = new Float32Array(CHUNK_SIZE * CHUNK_SIZE);
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-        heights[(lz << 4) | lx] = this.getSurfaceHeight(baseX + lx, wz);
+        const idx = (lz << 4) | lx;
+        const wx = baseX + lx;
+        heights[idx] = this.getSurfaceHeight(wx, wz);
+        temps[idx] = this.tempNoise.noise2D(wx * 0.0045, wz * 0.0045);
       }
     }
     const chunkGeodes = this.getGeodesNearChunk(chunk.cx, chunk.cz);
 
-    // 2. Fill terrain, snow peaks, geology, water, caves, aquifers & geode shells column-by-column
+    // 2. Fill terrain, snow peaks, geology, water/ice, caves, aquifers/lava & geode shells
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const idx = (lz << 4) | lx;
         const wx = baseX + lx;
-        const surfaceY = heights[(lz << 4) | lx];
+        const surfaceY = heights[idx];
+        const temp = temps[idx];
         const topY = surfaceY > SEA_LEVEL ? surfaceY : SEA_LEVEL;
         const strataBase = this.strataNoise.noise2D(wx * 0.085, wz * 0.085) * 2.8;
         const rockyPeak = surfaceY >= 44 && this.strataNoise.noise2D(wx * 0.07, wz * 0.07) > 0.26;
@@ -738,6 +871,7 @@ export class WorldGenerator {
             aquiferVal,
             snowDrift,
             chunkGeodes,
+            temp,
           );
           if (block !== BlockId.AIR) {
             chunk.setBlock(lx, wy, lz, block, 0, false);
@@ -746,15 +880,19 @@ export class WorldGenerator {
       }
     }
 
+    // 2b. Seal any deep LAVA block orthogonally touching WATER into natural OBSIDIAN
+    //     (including across chunk edges!) so zero unmixed lava/water contact walls spawn.
+    this.sealLavaWaterContacts(chunk, baseX, baseZ, chunkGeodes);
+
     // 3. Place inward-facing Amethyst Buds & Clusters inside each hollow geode cavity
     for (let i = 0; i < chunkGeodes.length; i++) {
       this.stampGeodeCrystalsIntoChunk(chunk, baseX, baseZ, chunkGeodes[i]);
     }
 
-    // 4. Decorate subterranean cave biomes (Karst Dripstone Caves & Lush Glow-Berry Cave Vines)
+    // 4. Decorate subterranean cave biomes (Karst Dripstone Caves, Full 1.17 Lush Caves & Glow Lichen)
     this.decorateSubterraneanBiomes(chunk, baseX, baseZ, heights);
 
-    // 5. Stamp deterministic oak trees from all cells whose canopy (radius 2) can touch this chunk
+    // 5. Stamp deterministic Oak/Birch/Spruce trees from all cells whose canopy (radius 2) can touch this chunk
     const minGx = Math.floor((baseX - 2) / TREE_CELL_SIZE);
     const maxGx = Math.floor((baseX + CHUNK_SIZE + 1) / TREE_CELL_SIZE);
     const minGz = Math.floor((baseZ - 2) / TREE_CELL_SIZE);
@@ -768,8 +906,69 @@ export class WorldGenerator {
       }
     }
 
+    // 6. Decorate surface flora (Tall Grass, Flowers, Sugar Cane, Cactus & Pumpkin patches)
+    this.decorateSurfaceFlora(chunk, baseX, baseZ, heights, temps);
+
     chunk.generated = true;
     chunk.dirtySave = false;
+  }
+
+  /**
+   * Scans deep lava strata (`MIN_Y + 4 .. LAVA_LAKE_Y`) and converts any `LAVA` cell
+   * orthogonally adjacent to `WATER` (within this chunk or across chunk borders) into
+   * `OBSIDIAN`, ensuring zero static unmixed water-touching-lava walls spawn.
+   */
+  private sealLavaWaterContacts(
+    chunk: Chunk,
+    baseX: number,
+    baseZ: number,
+    chunkGeodes: readonly GeodeSpec[],
+  ): void {
+    const minY = MIN_Y + 4;
+    const maxY = LAVA_LAKE_Y;
+
+    for (let wy = minY; wy <= maxY; wy++) {
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+        const wz = baseZ + lz;
+        for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+          if (chunk.getBlock(lx, wy, lz) !== BlockId.LAVA) continue;
+          const wx = baseX + lx;
+
+          let touchesWater = false;
+          for (let d = 0; d < 6; d++) {
+            const nlx = lx + DIR6_X[d];
+            const nwy = wy + DIR6_Y[d];
+            const nlz = lz + DIR6_Z[d];
+            if (nwy < MIN_Y || nwy > MAX_Y) continue;
+
+            let neighborId: BlockId;
+            if (nlx >= 0 && nlx < CHUNK_SIZE && nlz >= 0 && nlz < CHUNK_SIZE) {
+              neighborId = chunk.getBlock(nlx, nwy, nlz);
+            } else {
+              neighborId = this.getTerrainBlockAt(
+                wx + DIR6_X[d],
+                nwy,
+                wz + DIR6_Z[d],
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                chunkGeodes,
+              );
+            }
+            if (neighborId === BlockId.WATER) {
+              touchesWater = true;
+              break;
+            }
+          }
+
+          if (touchesWater) {
+            chunk.setBlock(lx, wy, lz, BlockId.OBSIDIAN, 0, false);
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -852,12 +1051,13 @@ export class WorldGenerator {
    * Decorates subterranean caves inside `chunk` based on regional `caveBiomeNoise`:
    * - **Karst Dripstone Caves (`caveBiome > 0.14`)**:
    *   Lines cave roofs & floors with `DRIPSTONE_BLOCK`, hangs multi-segment `POINTED_DRIPSTONE`
-   *   stalactites (length 1–5, `meta` bit 0 = 0 + exact `tip/frustum/middle/base` thickness)
-   *   and rises floor stalagmites (length 1–4, `meta` bit 0 = 1 + thickness, merging meeting
-   *   tips into `tip_merge = 4`!).
-   * - **Lush Hanging Cave Vines (`caveBiome < -0.14`)**:
-   *   Hangs `CAVE_VINES` (length 2–7) from cave ceilings, with ~30% segments bearing luminous
-   *   Glow Berries (`meta = (berried ? 1 : 0) | (isTip ? 2 : 0)`) to light caverns organically.
+   *   stalactites and floor stalagmites (merging meeting tips into `tip_merge = 4`).
+   * - **Full 1.17 Lush Caves (`caveBiome < -0.14`, `Y = -45..30`)**:
+   *   Coats roofs with `MOSS_BLOCK` / `ROOTED_DIRT` + `HANGING_ROOTS`, hangs glowing `CAVE_VINES`
+   *   and `SPORE_BLOSSOM`; coats floors with `MOSS_BLOCK` & `CLAY` pools, topped with `MOSS_CARPET`,
+   *   `AZALEA`, `FLOWERING_AZALEA`, `SMALL_DRIPLEAF`, and multi-segment `BIG_DRIPLEAF` stems;
+   *   sprinkles luminous `GLOW_LICHEN` on wet cave walls.
+   * - **General Damp Caverns**: occasional `GLOW_LICHEN` patches & underwater `MAGMA_BLOCK` vents.
    */
   private decorateSubterraneanBiomes(
     chunk: Chunk,
@@ -957,9 +1157,13 @@ export class WorldGenerator {
           }
         } else if (caveBiome < -0.14) {
           // -----------------------------------------------------------------
-          // Lush Glow-Berry Cave Vines Column
+          // Full Minecraft 1.17 Lush Caves Column (Y = -45..30)
           // -----------------------------------------------------------------
-          for (let wy = maxCaveY; wy >= MIN_Y + 5; wy--) {
+          const lushMaxY = Math.min(maxCaveY, 30);
+          const lushMinY = Math.max(MIN_Y + 5, -45);
+
+          // Pass A (top-down): Moss/Rooted Dirt ceiling, Hanging Roots, Spore Blossoms & Cave Vines
+          for (let wy = lushMaxY; wy >= lushMinY; wy--) {
             const cur = chunk.getBlock(lx, wy, lz);
             if (!isNaturalCaveRock(cur)) continue;
             if (chunk.getBlock(lx, wy - 1, lz) !== BlockId.AIR) continue;
@@ -970,7 +1174,19 @@ export class WorldGenerator {
               airSpan++;
             }
 
-            if (airSpan >= 3 && hash3D(this.seedInt ^ 0x5e6f7081, wx, wy, wz) < 0.25) {
+            const ceilRoll = hash3D(this.seedInt ^ 0x55a1b2c3, wx, wy, wz);
+            if (ceilRoll < 0.65) {
+              chunk.setBlock(lx, wy, lz, BlockId.MOSS_BLOCK, 0, false);
+            } else if (ceilRoll < 0.84) {
+              chunk.setBlock(lx, wy, lz, BlockId.ROOTED_DIRT, 0, false);
+              if (airSpan >= 2 && hash3D(this.seedInt ^ 0x4123b89a, wx, wy - 1, wz) < 0.45) {
+                chunk.setBlock(lx, wy - 1, lz, BlockId.HANGING_ROOTS, 0, false);
+                continue;
+              }
+            }
+
+            const hangRoll = hash3D(this.seedInt ^ 0x5e6f7081, wx, wy, wz);
+            if (airSpan >= 3 && hangRoll < 0.25) {
               const desiredLen = 2 + (hash3DInt(this.seedInt ^ 0x6f708192, wx, wy, wz) % 6); // 2..7
               const len = Math.min(desiredLen, airSpan - 1);
               for (let i = 0; i < len; i++) {
@@ -980,6 +1196,70 @@ export class WorldGenerator {
                 const meta = (berried ? 1 : 0) | (isTip ? 2 : 0);
                 chunk.setBlock(lx, vy, lz, BlockId.CAVE_VINES, meta, false);
               }
+            } else if (airSpan >= 3 && hangRoll >= 0.25 && hangRoll < 0.295) {
+              chunk.setBlock(lx, wy - 1, lz, BlockId.SPORE_BLOSSOM, 0, false);
+            }
+          }
+
+          // Pass B (bottom-up): Moss Block & Clay pool floors, Moss Carpet, Azaleas & Dripleaves
+          for (let wy = lushMinY; wy <= lushMaxY - 2; wy++) {
+            const cur = chunk.getBlock(lx, wy, lz);
+            if (!isNaturalCaveRock(cur)) continue;
+            const above = chunk.getBlock(lx, wy + 1, lz);
+            if (above !== BlockId.AIR && above !== BlockId.WATER) continue;
+
+            const poolVal = this.gravelNoise.noise2D(wx * 0.14 + 17.4, wz * 0.14 - 23.8);
+            const isClayPatch = above === BlockId.WATER || poolVal > 0.36;
+
+            if (isClayPatch) {
+              chunk.setBlock(lx, wy, lz, BlockId.CLAY, 0, false);
+            } else {
+              chunk.setBlock(lx, wy, lz, BlockId.MOSS_BLOCK, 0, false);
+            }
+
+            if (above !== BlockId.AIR) continue;
+
+            const floorRoll = hash3D(this.seedInt ^ 0x8192a3b4, wx, wy, wz);
+            if (isClayPatch && floorRoll < 0.14) {
+              // Tall Big Dripleaf (1..3 blocks tall) near clay/moss pools
+              let clearance = 0;
+              while (clearance < 3 && wy + 1 + clearance < lushMaxY && chunk.getBlock(lx, wy + 1 + clearance, lz) === BlockId.AIR) {
+                clearance++;
+              }
+              if (clearance >= 1) {
+                const stemLen = 1 + (hash3DInt(this.seedInt ^ 0x92a3b4c5, wx, wy, wz) % clearance);
+                const facing = hash3DInt(this.seedInt ^ 0xa3b4c5d6, wx, wy, wz) & 3;
+                for (let s = 0; s < stemLen; s++) {
+                  chunk.setBlock(lx, wy + 1 + s, lz, BlockId.BIG_DRIPLEAF, facing, false);
+                }
+              }
+            } else if (isClayPatch && floorRoll < 0.22) {
+              chunk.setBlock(lx, wy + 1, lz, BlockId.SMALL_DRIPLEAF, 0, false);
+            } else if (!isClayPatch && floorRoll < 0.28) {
+              chunk.setBlock(lx, wy + 1, lz, BlockId.MOSS_CARPET, 0, false);
+            } else if (!isClayPatch && floorRoll < 0.35) {
+              chunk.setBlock(lx, wy + 1, lz, BlockId.AZALEA, 0, false);
+            } else if (!isClayPatch && floorRoll < 0.39) {
+              chunk.setBlock(lx, wy + 1, lz, BlockId.FLOWERING_AZALEA, 0, false);
+            }
+          }
+        }
+
+        // General wet cave features: scattered Glow Lichen on cave floors/walls & underwater Magma vents
+        const lichenMaxY = Math.min(maxCaveY - 1, 14);
+        for (let wy = MIN_Y + 5; wy <= lichenMaxY; wy++) {
+          const id = chunk.getBlock(lx, wy, lz);
+          if (id === BlockId.AIR && wy <= 12) {
+            if (hash3D(this.seedInt ^ 0xb4c5d6e7, wx, wy, wz) < 0.012) {
+              const belowId = chunk.getBlock(lx, wy - 1, lz);
+              if (belowId === BlockId.STONE || belowId === BlockId.DEEPSLATE || belowId === BlockId.TUFF || belowId === BlockId.MOSS_BLOCK) {
+                chunk.setBlock(lx, wy, lz, BlockId.GLOW_LICHEN, 5, false); // Attached to floor (down face)
+              }
+            }
+          } else if (id === BlockId.WATER && wy <= AQUIFER_WATER_Y - 4) {
+            const belowId = chunk.getBlock(lx, wy - 1, lz);
+            if ((belowId === BlockId.DEEPSLATE || belowId === BlockId.TUFF) && hash3D(this.seedInt ^ 0xc5d6e7f8, wx, wy, wz) < 0.04) {
+              chunk.setBlock(lx, wy - 1, lz, BlockId.MAGMA_BLOCK, 0, false);
             }
           }
         }
@@ -988,8 +1268,8 @@ export class WorldGenerator {
   }
 
   /**
-   * Stamps a single oak tree's trunk and rounded leaf canopy into `chunk`,
-   * clipping cleanly to the chunk's `[0..15]` X/Z bounds.
+   * Stamps a single Oak, Birch, or Spruce tree's trunk and species-appropriate leaf canopy
+   * into `chunk`, clipping cleanly to the chunk's `[0..15]` X/Z bounds with zero seams.
    */
   private stampTreeIntoChunk(
     chunk: Chunk,
@@ -997,8 +1277,21 @@ export class WorldGenerator {
     baseZ: number,
     tree: TreeSpec,
   ): void {
-    const { tx, tz, baseY, trunkHeight, canopySeed } = tree;
+    const { tx, tz, baseY, trunkHeight, canopySeed, species } = tree;
     const topTrunkY = baseY + trunkHeight - 1;
+
+    const logId =
+      species === 'birch'
+        ? BlockId.BIRCH_LOG
+        : species === 'spruce'
+          ? BlockId.SPRUCE_LOG
+          : BlockId.OAK_LOG;
+    const leavesId =
+      species === 'birch'
+        ? BlockId.BIRCH_LEAVES
+        : species === 'spruce'
+          ? BlockId.SPRUCE_LEAVES
+          : BlockId.OAK_LEAVES;
 
     // Place dirt directly under trunk if trunk is inside this chunk
     const trunkLx = tx - baseX;
@@ -1010,12 +1303,45 @@ export class WorldGenerator {
       for (let i = 0; i < trunkHeight; i++) {
         const wy = baseY + i;
         if (wy <= MAX_Y) {
-          chunk.setBlock(trunkLx, wy, trunkLz, BlockId.OAK_LOG, 0, false);
+          chunk.setBlock(trunkLx, wy, trunkLz, logId, 0, false);
         }
       }
     }
 
-    // Layered rounded canopy:
+    if (species === 'spruce') {
+      // Iconic tiered conical alpine Spruce silhouette (radius 2 -> 1 -> 2 -> 1 -> 0 spire)
+      const layers: ReadonlyArray<readonly [number, number]> = [
+        [-3, 2],
+        [-2, 1],
+        [-1, 2],
+        [0, 1],
+        [1, 1],
+        [2, 0],
+      ];
+      for (let li = 0; li < layers.length; li++) {
+        const dy = layers[li][0];
+        const radius = layers[li][1];
+        const wy = topTrunkY + dy;
+        if (wy < MIN_Y || wy > MAX_Y) continue;
+
+        for (let dz = -radius; dz <= radius; dz++) {
+          const lz = tz + dz - baseZ;
+          if (lz < 0 || lz >= CHUNK_SIZE) continue;
+          for (let dx = -radius; dx <= radius; dx++) {
+            const lx = tx + dx - baseX;
+            if (lx < 0 || lx >= CHUNK_SIZE) continue;
+            if (dx === 0 && dz === 0 && dy <= 0) continue;
+            if (radius > 0 && Math.abs(dx) === radius && Math.abs(dz) === radius) continue;
+            if (chunk.getBlock(lx, wy, lz) === BlockId.AIR) {
+              chunk.setBlock(lx, wy, lz, leavesId, 0, false);
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // Layered rounded Oak / Birch canopy:
     // dy = -2, -1 relative to crown (topTrunkY): 5×5 with randomly trimmed corners
     // dy =  0: 3×3
     // dy = +1: 3×3 plus-shape crown
@@ -1044,7 +1370,89 @@ export class WorldGenerator {
 
           // Only fill air so leaves never overwrite solid terrain or trunks
           if (chunk.getBlock(lx, wy, lz) === BlockId.AIR) {
-            chunk.setBlock(lx, wy, lz, BlockId.OAK_LEAVES, 0, false);
+            chunk.setBlock(lx, wy, lz, leavesId, 0, false);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Decorates overworld surfaces with deterministic Minecraft 1.17 flora:
+   * - Meadow `TALL_GRASS`, `POPPY`, `DANDELION`, and occasional `PUMPKIN` patches on `GRASS`
+   * - Waterfront `SUGAR_CANE` (1–3 tall) on `SAND`/`GRASS` directly adjacent to `WATER`
+   * - Coastal warm-sand `CACTUS` (1–3 tall) spaced cleanly away from neighbors & chunk edges
+   */
+  private decorateSurfaceFlora(
+    chunk: Chunk,
+    baseX: number,
+    baseZ: number,
+    heights: Int16Array,
+    temps: Float32Array,
+  ): void {
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const idx = (lz << 4) | lx;
+        const wx = baseX + lx;
+        const surfaceY = heights[idx];
+        const wy = surfaceY + 1;
+        if (wy < SEA_LEVEL + 1 || wy >= MAX_Y - 3) continue;
+
+        const groundId = chunk.getBlock(lx, surfaceY, lz);
+        if (chunk.getBlock(lx, wy, lz) !== BlockId.AIR) continue;
+
+        if (groundId === BlockId.GRASS) {
+          const roll = hash2D(this.seedInt ^ 0x31415926, wx, wz);
+          if (roll < 0.13) {
+            chunk.setBlock(lx, wy, lz, BlockId.TALL_GRASS, 0, false);
+          } else if (roll < 0.152) {
+            chunk.setBlock(lx, wy, lz, BlockId.DANDELION, 0, false);
+          } else if (roll < 0.168) {
+            chunk.setBlock(lx, wy, lz, BlockId.POPPY, 0, false);
+          } else if (roll < 0.171) {
+            const facing = hash2DInt(this.seedInt ^ 0x27182818, wx, wz) & 3;
+            chunk.setBlock(lx, wy, lz, BlockId.PUMPKIN, facing, false);
+          }
+        } else if (groundId === BlockId.SAND && surfaceY === SEA_LEVEL) {
+          // Waterfront Sugar Cane (1..3 tall) when horizontally adjacent to Water inside chunk
+          let nearWater = false;
+          if (lx > 0 && chunk.getBlock(lx - 1, surfaceY, lz) === BlockId.WATER) nearWater = true;
+          else if (lx < CHUNK_SIZE - 1 && chunk.getBlock(lx + 1, surfaceY, lz) === BlockId.WATER) nearWater = true;
+          else if (lz > 0 && chunk.getBlock(lx, surfaceY, lz - 1) === BlockId.WATER) nearWater = true;
+          else if (lz < CHUNK_SIZE - 1 && chunk.getBlock(lx, surfaceY, lz + 1) === BlockId.WATER) nearWater = true;
+
+          if (nearWater && hash2D(this.seedInt ^ 0x16180339, wx, wz) < 0.12) {
+            const h = 1 + (hash2DInt(this.seedInt ^ 0x05772156, wx, wz) % 3);
+            for (let i = 0; i < h && wy + i <= MAX_Y; i++) {
+              if (chunk.getBlock(lx, wy + i, lz) !== BlockId.AIR) break;
+              chunk.setBlock(lx, wy + i, lz, BlockId.SUGAR_CANE, 0, false);
+            }
+          }
+        } else if (
+          groundId === BlockId.SAND &&
+          surfaceY === SEA_LEVEL + 1 &&
+          temps[idx] > 0.22 &&
+          lx > 0 &&
+          lx < CHUNK_SIZE - 1 &&
+          lz > 0 &&
+          lz < CHUNK_SIZE - 1 &&
+          ((wx & 1) === 0) &&
+          ((wz & 1) === 0)
+        ) {
+          // Spaced warm-beach Cactus (checkerboard parity guarantees cacti never touch adjacently)
+          if (
+            hash2D(this.seedInt ^ 0x14142135, wx, wz) < 0.045 &&
+            chunk.getBlock(lx - 1, wy, lz) === BlockId.AIR &&
+            chunk.getBlock(lx + 1, wy, lz) === BlockId.AIR &&
+            chunk.getBlock(lx, wy, lz - 1) === BlockId.AIR &&
+            chunk.getBlock(lx, wy, lz + 1) === BlockId.AIR
+          ) {
+            const h = 1 + (hash2DInt(this.seedInt ^ 0x17320508, wx, wz) % 3);
+            for (let i = 0; i < h && wy + i <= MAX_Y; i++) {
+              if (chunk.getBlock(lx, wy + i, lz) !== BlockId.AIR) break;
+              chunk.setBlock(lx, wy + i, lz, BlockId.CACTUS, 0, false);
+            }
           }
         }
       }

@@ -51,6 +51,7 @@ export class VoxelMaterials implements VoxelMaterialSet {
   private readonly uFogColor = uniform(new THREE.Color(0x8bc4e8));
   private readonly uFogNear = uniform(100.0);
   private readonly uFogFar = uniform(160.0);
+  private readonly uNightVision = uniform(0.0);
 
   // Scratch colors reused on every updateTimeOfDay call to avoid per-frame allocations
   private readonly noonSun = new THREE.Color(0xfffaf0);
@@ -117,9 +118,14 @@ export class VoxelMaterials implements VoxelMaterialSet {
     const ambientFloor = vec3(0.042, 0.046, 0.058);
 
     // Blend sky & block light without blowing out bright regions
-    const combinedLight = max(skyLightRgb, blockLightRgb)
+    const baseLight = max(skyLightRgb, blockLightRgb)
       .add(min(skyLightRgb, blockLightRgb).mul(0.25))
       .add(ambientFloor);
+
+    // Night Vision lifts the minimum combined lighting floor smoothly to ~0.85 without blowing out daylight
+    const nvStrength = clamp(this.uNightVision, 0.0, 1.0);
+    const nightVisionFloor = vec3(0.84, 0.86, 0.90).mul(nvStrength);
+    const combinedLight = max(baseLight, nightVisionFloor);
 
     // Axis-based directional face shading for unmistakable voxel depth readability
     const n = normalGeometry;
@@ -178,7 +184,7 @@ export class VoxelMaterials implements VoxelMaterialSet {
       material.alphaTest = 0.5;
       material.opacityNode = texSample.a;
     } else {
-      // Alpha-blended translucent geometry: water & slime blocks
+      // Alpha-blended translucent geometry: water, slime, honey, ice & tinted glass
       material.side = THREE.DoubleSide;
       material.transparent = true;
       material.depthWrite = false;
@@ -224,12 +230,28 @@ export class VoxelMaterials implements VoxelMaterialSet {
     this.setFogDistance(fogNear, fogFar);
   }
 
-  /** Updates only the radial fog near/far range (e.g. when render distance slider moves). */
+  /**
+   * Updates radial fog near/far range (supports both horizon distance fog and tight
+   * Void / Blindness / Camera-in-Block occlusion fog).
+   */
   setFogDistance(fogNear: number, fogFar: number): void {
-    const safeFar = Math.max(32, fogFar);
-    const safeNear = Math.max(12, Math.min(safeFar - 8, fogNear));
+    const safeFar = Math.max(0.25, fogFar);
+    const safeNear = Math.max(0, Math.min(safeFar - 0.1, fogNear));
     this.uFogNear.value = safeNear;
     this.uFogFar.value = safeFar;
+  }
+
+  /**
+   * Sets Night Vision status effect intensity in `0..1`, lifting the minimum
+   * terrain lighting floor smoothly up to ~0.85 without blowing out daylight.
+   */
+  setNightVision(strength: number): void {
+    this.uNightVision.value = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : 0;
+  }
+
+  /** Returns the current Night Vision uniform intensity (`0..1`). */
+  getNightVision(): number {
+    return this.uNightVision.value;
   }
 
   dispose(): void {

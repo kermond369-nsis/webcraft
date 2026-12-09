@@ -49,6 +49,97 @@ export interface InventorySlot {
 /** Active gameplay ruleset. */
 export type GameMode = 'survival' | 'creative';
 
+/** Player camera perspective mode cycled with F5. */
+export type CameraMode = 'first' | 'third_back' | 'third_front';
+
+/** All Minecraft 1.17 survival damage sources. */
+export type DamageSource =
+  | 'fall'
+  | 'stalagmite'
+  | 'falling_stalactite'
+  | 'freeze'
+  | 'drowning'
+  | 'void'
+  | 'lava'
+  | 'fire'
+  | 'in_fire'
+  | 'campfire'
+  | 'magma'
+  | 'cactus'
+  | 'lightning'
+  | 'suffocation'
+  | 'starvation'
+  | 'poison'
+  | 'wither'
+  | 'instant_damage'
+  | 'explosion'
+  | 'arrow';
+
+/** All 25 Minecraft 1.17 status effects / buffs. */
+export type StatusEffectId =
+  | 'speed'
+  | 'slowness'
+  | 'haste'
+  | 'mining_fatigue'
+  | 'strength'
+  | 'instant_health'
+  | 'instant_damage'
+  | 'jump_boost'
+  | 'nausea'
+  | 'regeneration'
+  | 'resistance'
+  | 'fire_resistance'
+  | 'water_breathing'
+  | 'invisibility'
+  | 'blindness'
+  | 'night_vision'
+  | 'hunger'
+  | 'weakness'
+  | 'poison'
+  | 'wither'
+  | 'absorption'
+  | 'saturation'
+  | 'slow_falling'
+  | 'conduit_power'
+  | 'dolphins_grace';
+
+/** Persisted player survival vitals snapshot. */
+export interface SavedPlayerVitals {
+  health: number;
+  maxHealth: number;
+  absorption?: number;
+  foodLevel: number;
+  saturation: number;
+  exhaustion: number;
+  air: number;
+  fireTicks: number;
+  freezeTicks: number;
+}
+
+/** Persisted active status effect entry. */
+export interface SavedStatusEffect {
+  id: StatusEffectId;
+  durationTicks: number;
+  amplifier: number;
+}
+
+/** Persisted dropped 3D item entity snapshot. */
+export interface SavedItemEntity {
+  id: string;
+  itemId: number;
+  count: number;
+  pos: Vec3;
+  vel?: Vec3;
+  ageTicks: number;
+  pickupDelayTicks?: number;
+}
+
+/** Persisted player respawn location (bed spawn or world spawn fallback). */
+export interface RespawnPos {
+  pos: Vec3;
+  bedPos?: Vec3;
+}
+
 /** Dynamic weather states driving atmosphere darkening and lightning strikes. */
 export type WeatherType = 'clear' | 'thunderstorm';
 
@@ -86,8 +177,30 @@ export interface LightningStrikeEvent {
   cleansedCount: number;
 }
 
+/** Creative catalog grouping category for blocks and items. */
+export type BlockCategory =
+  | 'building'
+  | 'redstone'
+  | 'copper'
+  | 'caves'
+  | 'nature'
+  | 'tools'
+  | 'combat'
+  | 'food'
+  | 'materials'
+  | 'brewing';
+
 /** Crafting & smelting recipe categories for the Inventory Crafting tab. */
-export type CraftingCategory = 'copper' | 'tools' | 'smelting' | 'redstone' | 'caves';
+export type CraftingCategory =
+  | 'copper'
+  | 'tools'
+  | 'smelting'
+  | 'redstone'
+  | 'caves'
+  | 'building'
+  | 'armor'
+  | 'food'
+  | 'brewing';
 
 /** Ingredient or product entry in a CraftingRecipe. */
 export interface CraftingIngredient {
@@ -193,15 +306,74 @@ export interface RedstoneSimState {
   activeHoppers: number;
 }
 
-/** Supported in-world storage container block types. */
-export type ContainerKind = 'chest' | 'hopper';
+/** Supported in-world storage & workstation container block types. */
+export type ContainerKind =
+  | 'chest'
+  | 'trapped_chest'
+  | 'hopper'
+  | 'dispenser'
+  | 'dropper'
+  | 'barrel'
+  | 'furnace'
+  | 'blast_furnace'
+  | 'smoker'
+  | 'brewing_stand';
 
-/** UI state snapshot for an open Chest (27 slots) or Hopper (5 slots) modal. */
+/** Structured `BlockEntityData.data` payload for Furnace / Blast Furnace / Smoker. */
+export interface FurnaceBlockEntityData {
+  /** 3 slots: `[0 = input, 1 = fuel, 2 = output]`. */
+  slots: InventorySlot[];
+  burnTicks: number;
+  burnMaxTicks: number;
+  cookTicks: number;
+  cookMaxTicks: number;
+}
+
+/** Structured `BlockEntityData.data` payload for Brewing Stand. */
+export interface BrewingStandBlockEntityData {
+  /** 5 slots: `[0 = ingredient, 1..3 = potion bottles, 4 = blaze powder fuel]`. */
+  slots: InventorySlot[];
+  brewTicks: number;
+  fuel: number;
+}
+
+/** Structured `BlockEntityData.data` payload for Jukebox. */
+export interface JukeboxBlockEntityData {
+  /** Music disc `BlockId` currently inserted (`0` = empty). */
+  recordId: number;
+}
+
+/** Structured `BlockEntityData.data` payload for Lectern. */
+export interface LecternBlockEntityData {
+  hasBook: boolean;
+  /** Current zero-based page (`0..14`, emits Comparator signal `1..15` when `hasBook`). */
+  page: number;
+}
+
+/** Structured `BlockEntityData.data` payload for Chest, Trapped Chest, Barrel, Dispenser, Dropper, and Hopper. */
+export interface ContainerBlockEntityData {
+  slots: InventorySlot[];
+  cooldown?: number;
+}
+
+/** UI state snapshot for an open storage or workstation container modal. */
 export interface ContainerState {
   kind: ContainerKind;
   pos: Vec3;
   title: string;
   slots: InventorySlot[];
+  /** Optional Furnace burn ticks remaining (`0..burnMaxTicks`). */
+  burnTicks?: number;
+  /** Optional Furnace max burn ticks for current fuel item. */
+  burnMaxTicks?: number;
+  /** Optional Furnace cook progress ticks (`0..cookMaxTicks`). */
+  cookTicks?: number;
+  /** Optional Furnace total cook ticks per item (`200` standard, `100` blast/smoker). */
+  cookMaxTicks?: number;
+  /** Optional Brewing Stand ticks remaining (`0..400`). */
+  brewTicks?: number;
+  /** Optional Brewing Stand blaze fuel charges (`0..20`). */
+  fuel?: number;
 }
 
 /** Persistent metadata for a saved world stored in IndexedDB (`worlds` store). */
@@ -219,16 +391,27 @@ export interface WorldSaveMeta {
   worldTime: number;
   gameTick: number;
   hotbarIndex: number;
+  /** Preserved 36-slot inventory (0..8 hotbar + 9..35 backpack) for 100% save compatibility. */
   inventory: InventorySlot[];
   scheduledTicks: ScheduledTickData[];
   /** Persisted dynamic weather state (Phase 3). */
   weather?: WeatherType;
   /** Persisted Copper oxidation & cave growth multiplier (Phase 3/4). */
   oxidationSpeed?: OxidationSpeed;
-  /** Persisted anti-sink Snow Boots equipment state (Phase 4). */
+  /** Persisted legacy anti-sink Snow Boots flag (Phase 4, kept for backward compatibility). */
   wearingSnowBoots?: boolean;
   /** Persisted Axolotl entity list (Phase 4). */
   entities?: SavedAxolotl[];
   /** Persisted Mobile Touch Controls visibility mode (Phase 4). */
   mobileControlsMode?: MobileControlsMode;
+  /** Persisted Survival vitals (HP, hunger, saturation, oxygen, fire/freeze). */
+  vitals?: SavedPlayerVitals;
+  /** Persisted 4-slot armor inventory (`[helmet, chestplate, leggings, boots]`). */
+  armor?: InventorySlot[];
+  /** Persisted active status effects / buffs. */
+  statusEffects?: SavedStatusEffect[];
+  /** Persisted dropped 3D item entities. */
+  droppedItems?: SavedItemEntity[];
+  /** Persisted bed/world respawn location. */
+  respawnPos?: RespawnPos;
 }

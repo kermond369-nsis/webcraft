@@ -137,6 +137,7 @@ export type CaveBlockChangeReason =
   | 'vine_collapse'
   | 'dripstone_sync'
   | 'dripstone_collapse'
+  | 'cauldron_fill'
   | 'candle_stack'
   | 'candle_ignite'
   | 'candle_extinguish';
@@ -162,7 +163,7 @@ export interface CavesWorldAccess {
 export interface CavesEventCallbacks {
   /**
    * Fired whenever an Amethyst bud grows/pops, a Cave Vine plants/grows/harvests/collapses,
-   * Pointed Dripstone syncs/collapses, or a Candle stacks/ignites/extinguishes.
+   * Pointed Dripstone syncs/collapses/fills a cauldron, or a Candle stacks/ignites/extinguishes.
    * Wire to `RedstoneEngine.notifyBlockChanged(x, y, z, reason)` so adjacent Observers pulse!
    */
   onBlockStateChanged?: (
@@ -190,6 +191,18 @@ export interface CavesEventCallbacks {
   onAmbientCandleFlame?: (pos: Vec3) => void;
   /** Optional lightweight ambient callback for water droplets dripping from stalactite tips. */
   onAmbientDripDroplet?: (pos: Vec3) => void;
+  /**
+   * Emitted when collapsed cave blocks (berried vines, stalagmites, mature Amethyst Clusters,
+   * or stalactites when `onSpawnFallingStalactite` is absent) should spawn 3D `ItemEntity` drops.
+   */
+  onSpawnDrop?: (x: number, y: number, z: number, blockId: BlockId, count: number) => void;
+  /**
+   * Emitted when an unsupported hanging `POINTED_DRIPSTONE` stalactite loses its ceiling anchor
+   * so the world can spawn a falling hazard stalactite entity.
+   */
+  onSpawnFallingStalactite?: (x: number, y: number, z: number, meta: number) => void;
+  /** Fired when a dripping stalactite adds water or lava to a `CAULDRON` below. */
+  onCauldronFilled?: (pos: Vec3, fluid: 'water' | 'lava', newMeta: number) => void;
 }
 
 /** Configuration options for `CavesSystem`. */
@@ -532,18 +545,30 @@ export class CavesSystem {
                 this.callbacks.onAmbientCandleFlame([baseX + lx, baseY + ly, baseZ + lz]);
                 ambientFlamesEmitted++;
               } else if (
-                ambientDripsEmitted < 2 &&
-                this.callbacks.onAmbientDripDroplet &&
                 blockId === BlockId.POINTED_DRIPSTONE &&
                 !isDripstonePointingUp(metas[idx]) &&
-                getDripstoneThickness(metas[idx]) === DripstoneThickness.TIP &&
-                rng() < 0.06
+                getDripstoneThickness(metas[idx]) === DripstoneThickness.TIP
               ) {
                 const lx = idx & 0x0f;
                 const lz = (idx >> 4) & 0x0f;
                 const ly = (idx >> 8) & 0x0f;
-                this.callbacks.onAmbientDripDroplet([baseX + lx, baseY + ly, baseZ + lz]);
-                ambientDripsEmitted++;
+                const wx = baseX + lx;
+                const wy = baseY + ly;
+                const wz = baseZ + lz;
+                if (
+                  ambientDripsEmitted < 2 &&
+                  this.callbacks.onAmbientDripDroplet &&
+                  rng() < 0.06
+                ) {
+                  this.callbacks.onAmbientDripDroplet([wx, wy, wz]);
+                  ambientDripsEmitted++;
+                }
+                if (preChance >= 1.0 || rng() < preChance) {
+                  // Authentic 1.17 ~17% water / ~6% lava drip chance on stalactite tip random tick
+                  if (this.tryDripIntoCauldronAt(wx, wy, wz, rng)) {
+                    grownCount++;
+                  }
+                }
               }
             }
           }
@@ -576,6 +601,11 @@ export class CavesSystem {
       } else if (blockId === BlockId.CAVE_VINES) {
         if (preChance < 1.0 && rng() >= preChance) continue;
         if (this.tryGrowCaveVineAt(wx, wy, wz, rng)) {
+          grownCount++;
+        }
+      } else if (blockId === BlockId.POINTED_DRIPSTONE) {
+        if (preChance < 1.0 && rng() >= preChance) continue;
+        if (this.tryDripIntoCauldronAt(wx, wy, wz, rng)) {
           grownCount++;
         }
       }
@@ -1054,17 +1084,120 @@ export class CavesSystem {
   }
 
   /**
+   * Authentic Minecraft 1.17 Dripstone Cauldron Filling:
+   * - Requires `(x, y, z)` to be a hanging `POINTED_DRIPSTONE` stalactite tip (`meta === 0`).
+   * - Traces upward along the contiguous hanging stalactite (max 11 blocks) to its ceiling root
+   *   block, then inspects `rootY + 1` for `WATER` or `LAVA` (source block).
+   * - Scans downward up to 10 air blocks for a `CAULDRON`:
+   *   - Water source (~17.6% per random tick): increments empty/water cauldron `meta` `0 -> 1 -> 2 -> 3`.
+   *   - Lava source (~5.9% per random tick): fills an empty cauldron (`meta === 0`) to Lava (`meta = 0x0b`,
+   *     bits 2..3 = `2` [lava, light 15], bits 0..1 = `3` [full, Comparator signal 3]).
+   * - Notifies Redstone Observers via `onBlockStateChanged(..., 'cauldron_fill')` and emits `onCauldronFilled`.
+   */
+  public tryDripIntoCauldronAt(
+    x: number,
+    y: number,
+    z: number,
+    rng: () => number = Math.random,
+  ): boolean {
+    const bx = Math.floor(x);
+    const by = Math.floor(y);
+    const bz = Math.floor(z);
+    if (by <= MIN_Y || by >= MAX_Y - 1) return false;
+
+    if (this.world.getBlock(bx, by, bz) !== BlockId.POINTED_DRIPSTONE) {
+      return false;
+    }
+    const tipMeta = this.world.getMeta(bx, by, bz);
+    if (isDripstonePointingUp(tipMeta)) return false;
+    const thickness = getDripstoneThickness(tipMeta);
+    if (thickness !== DripstoneThickness.TIP && thickness !== DripstoneThickness.FRUSTUM) {
+      return false;
+    }
+
+    // Walk up the hanging stalactite column (up to 11 blocks) to locate its ceiling anchor block
+    let rootY = by;
+    let steps = 0;
+    while (
+      steps < 11 &&
+      rootY + 1 <= MAX_Y &&
+      this.world.getBlock(bx, rootY + 1, bz) === BlockId.POINTED_DRIPSTONE &&
+      !isDripstonePointingUp(this.world.getMeta(bx, rootY + 1, bz))
+    ) {
+      rootY++;
+      steps++;
+    }
+
+    const ceilingY = rootY + 1;
+    const fluidY = ceilingY + 1;
+    if (fluidY > MAX_Y) return false;
+
+    // Anchor block must be solid (e.g. Dripstone Block / Stone / Deepslate)
+    if (!isSolid(this.world.getBlock(bx, ceilingY, bz))) {
+      return false;
+    }
+
+    const fluidId = this.world.getBlock(bx, fluidY, bz);
+    const isWater = fluidId === BlockId.WATER;
+    const isLava = fluidId === BlockId.LAVA && (this.world.getMeta(bx, fluidY, bz) & 0x0f) === 0;
+    if (!isWater && !isLava) {
+      return false;
+    }
+
+    // Authentic 1.17 per-random-tick drip probability: water ~45/256 (17.6%), lava ~15/256 (5.9%)
+    const dripChance = isWater ? 45 / 256 : 15 / 256;
+    if (rng() >= dripChance) {
+      return false;
+    }
+
+    // Scan up to 10 blocks directly below the stalactite tip for an unobstructed Cauldron
+    for (let dy = 1; dy <= 10; dy++) {
+      const cy = by - dy;
+      if (cy < MIN_Y) return false;
+      const belowId = this.world.getBlock(bx, cy, bz);
+      if (belowId === BlockId.AIR) continue;
+      if (belowId !== BlockId.CAULDRON) return false;
+
+      const cauldronMeta = this.world.getMeta(bx, cy, bz);
+      if (isWater) {
+        // Water cauldron uses bits 2..3 === 0 and level in bits 0..1 (0..3)
+        if ((cauldronMeta & 0x0c) !== 0) return false;
+        const level = cauldronMeta & 0x03;
+        if (level >= 3) return false;
+        const nextMeta = level + 1;
+        if (!this.world.setMeta(bx, cy, bz, nextMeta)) return false;
+        this.callbacks.onBlockStateChanged?.(bx, cy, bz, 'cauldron_fill');
+        this.callbacks.onCauldronFilled?.([bx, cy, bz], 'water', nextMeta);
+        return true;
+      }
+
+      // Lava only fills an empty cauldron (`meta === 0`) -> full Lava (`0x08 | 3 = 0x0b`, emits light 15)
+      if (cauldronMeta !== 0) return false;
+      const lavaMeta = 0x0b;
+      if (!this.world.setMeta(bx, cy, bz, lavaMeta)) return false;
+      this.callbacks.onBlockStateChanged?.(bx, cy, bz, 'cauldron_fill');
+      this.callbacks.onCauldronFilled?.([bx, cy, bz], 'lava', lavaMeta);
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
    * Called immediately after a block at `(x, y, z)` has been broken (`prevBlockId`, `prevMeta`):
-   * 1. **Unsupported Cave Vines**: collapses any hanging `CAVE_VINES` chain below `(x, y, z)`
-   *    and promotes any remaining `CAVE_VINES` directly above back into a growing tip.
+   * 1. **Unsupported Cave Vines**: collapses any hanging `CAVE_VINES` chain below `(x, y, z)`,
+   *    emitting `GLOW_BERRIES` drops for berried segments, and promotes any remaining
+   *    `CAVE_VINES` directly above back into a growing tip.
    * 2. **Unsupported Pointed Dripstone**:
    *    - If a hanging stalactite (`(meta & 1) === 0`) is directly below, collapses the entire
-   *      unsupported stalactite column downward!
+   *      unsupported stalactite column downward, invoking `onSpawnFallingStalactite` (or falling
+   *      back to `onSpawnDrop(..., POINTED_DRIPSTONE, 1)`)!
    *    - If a standing stalagmite (`(meta & 1) === 1`) is directly above, collapses the entire
-   *      unsupported stalagmite column upward!
+   *      unsupported stalagmite column upward and emits `POINTED_DRIPSTONE` drops!
    *    - Re-syncs any surviving dripstone columns above/below so tips/thicknesses stay exact.
    * 3. **Unsupported Amethyst Buds/Clusters**: pops off any adjacent bud/cluster whose
-   *    attachment face pointed directly away from the broken block `(x, y, z)`.
+   *    attachment face pointed directly away from the broken block `(x, y, z)` (mature
+   *    `AMETHYST_CLUSTER` emits 4 `AMETHYST_SHARD` drops).
    *
    * @returns Total number of dependent cave blocks collapsed.
    */
@@ -1085,7 +1218,11 @@ export class CavesSystem {
     if (by - 1 >= MIN_Y && this.world.getBlock(bx, by - 1, bz) === BlockId.CAVE_VINES) {
       let cy = by - 1;
       while (cy >= MIN_Y && this.world.getBlock(bx, cy, bz) === BlockId.CAVE_VINES) {
+        const vineMeta = this.world.getMeta(bx, cy, bz);
         if (this.world.setBlock(bx, cy, bz, BlockId.AIR, 0)) {
+          if (isCaveVineBerried(vineMeta)) {
+            this.callbacks.onSpawnDrop?.(bx, cy, bz, BlockId.GLOW_BERRIES, 1);
+          }
           this.callbacks.onBlockStateChanged?.(bx, cy, bz, 'vine_collapse');
           collapsedTotal++;
         }
@@ -1120,7 +1257,13 @@ export class CavesSystem {
         this.world.getBlock(bx, cy, bz) === BlockId.POINTED_DRIPSTONE &&
         !isDripstonePointingUp(this.world.getMeta(bx, cy, bz))
       ) {
+        const dripMeta = this.world.getMeta(bx, cy, bz);
         if (this.world.setBlock(bx, cy, bz, BlockId.AIR, 0)) {
+          if (this.callbacks.onSpawnFallingStalactite) {
+            this.callbacks.onSpawnFallingStalactite(bx, cy, bz, dripMeta);
+          } else {
+            this.callbacks.onSpawnDrop?.(bx, cy, bz, BlockId.POINTED_DRIPSTONE, 1);
+          }
           this.callbacks.onBlockStateChanged?.(bx, cy, bz, 'dripstone_collapse');
           collapsedDripstone++;
           collapsedTotal++;
@@ -1146,6 +1289,7 @@ export class CavesSystem {
         isDripstonePointingUp(this.world.getMeta(bx, cy, bz))
       ) {
         if (this.world.setBlock(bx, cy, bz, BlockId.AIR, 0)) {
+          this.callbacks.onSpawnDrop?.(bx, cy, bz, BlockId.POINTED_DRIPSTONE, 1);
           this.callbacks.onBlockStateChanged?.(bx, cy, bz, 'dripstone_collapse');
           collapsedDripstone++;
           collapsedTotal++;
@@ -1176,6 +1320,9 @@ export class CavesSystem {
       const neighborMeta = this.world.getMeta(nx, ny, nz);
       if ((neighborMeta & 0x07) === dir) {
         if (this.world.setBlock(nx, ny, nz, BlockId.AIR, 0)) {
+          if (neighborId === BlockId.AMETHYST_CLUSTER) {
+            this.callbacks.onSpawnDrop?.(nx, ny, nz, BlockId.AMETHYST_SHARD, 4);
+          }
           this.callbacks.onBlockStateChanged?.(nx, ny, nz, 'amethyst_pop');
           collapsedTotal++;
         }

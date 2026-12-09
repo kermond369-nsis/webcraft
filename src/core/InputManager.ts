@@ -1,8 +1,8 @@
 /**
  * Centralized keyboard, mouse, wheel, and PointerLock input manager for WebCraft.
  * Tracks held keys, edge-triggered key/mouse clicks (`consumeKeyPress` supports
- * `WASD`, `Space`, `Shift`, `KeyE`, `F3`, `Digit1-9`, `KeyF`, `Escape`, `KeyP`
- * Redstone sim pause, `Period` Redstone single-step, and `KeyL` manual lightning strike),
+ * `WASD`, `Space`, `Shift`, `KeyE`, `F3`, `F5`, `Digit1-9`, `KeyF`, `KeyQ`, `Escape`,
+ * `KeyP` Redstone sim pause, `Period` Redstone single-step, and `KeyL` manual lightning strike),
  * accumulated mouse look deltas, and clean state resets whenever pointer lock or window focus is lost.
  */
 
@@ -12,6 +12,7 @@ export type KeyDownListener = (code: string, event: KeyboardEvent) => void;
 const GAME_PREVENT_DEFAULT_KEYS = new Set<string>([
   'Space',
   'F3',
+  'F5',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
@@ -377,8 +378,9 @@ export class InputManager {
   private handleKeyDown = (e: KeyboardEvent): void => {
     const typing = this.isTypingInInput(e.target);
 
-    // Always allow F3 toggle cleanly even when unlocked, unless typing in a text field
-    if (e.code === 'F3' && !typing) {
+    // Always allow F3 (Debug) & F5 (Camera perspective) toggles cleanly even when unlocked,
+    // preventing browser page refresh on F5 unless typing in a text field.
+    if ((e.code === 'F3' || e.code === 'F5') && !typing) {
       e.preventDefault();
     }
 

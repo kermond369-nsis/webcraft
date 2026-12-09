@@ -1,15 +1,27 @@
 import * as THREE from 'three/webgpu';
 import type { PistonMoveAnimation, Vec3 } from '../core/types';
 import { BlockId, getBlockDef, TextureId } from '../voxel/BlockRegistry';
+import { MIN_Y } from '../voxel/Chunk';
 import type { VoxelMaterials } from './VoxelMaterial';
 
 const CRACK_STAGE_COUNT = 10;
 const CRACK_TEX_SIZE = 32;
-const MAX_PARTICLES = 440;
+const MAX_PARTICLES = 640;
 const PARTICLE_GRAVITY = -19.5;
 const MAX_PISTON_ANIMS = 24;
 const MAX_NOTE_SPRITES = 16;
 const MAX_HEART_SPRITES = 16;
+
+export interface AtmosphereContext {
+  /** Camera world Y coordinate; ramps MIN_Y + 4 (-60) -> MIN_Y (-64) into pitch-black void fog and hides sun/moon. */
+  cameraY?: number;
+  /** True when the camera eye voxel sits inside an opaque solid block; collapses fog to prevent X-ray vision. */
+  eyesInOpaqueBlock?: boolean;
+  /** True when player eyes are submerged inside Powder Snow; applies dense icy-white snow fog. */
+  eyesInPowderSnow?: boolean;
+  /** Blindness status effect intensity in `0..1` (overrides fog to near-black `near=1.5, far=5.5`). */
+  blindness?: number;
+}
 
 export interface AtmosphereState {
   dayFactor: number;
@@ -395,6 +407,10 @@ export class EffectsRenderer {
   private readonly stormDayFog = new THREE.Color(0x3e4b5c);
   private readonly stormNightFog = new THREE.Color(0x0b111c);
   private readonly lightningFlashColor = new THREE.Color(0xdcf2ff);
+  private readonly voidColor = new THREE.Color(0x040508);
+  private readonly suffocateColor = new THREE.Color(0x0d0d10);
+  private readonly powderSnowColor = new THREE.Color(0xdce8f2);
+  private readonly blindnessColor = new THREE.Color(0x08080a);
   private readonly scratchStormSky = new THREE.Color();
   private readonly scratchStormFog = new THREE.Color();
   private lightningFlash = 0;
@@ -752,7 +768,8 @@ export class EffectsRenderer {
   /**
    * Updates scene sky background, scene distance fog (`renderDistance * 16`),
    * sun/moon sky positions, thunderstorm mood darkening, brief lightning flash
-   * illumination, and optionally syncs `VoxelMaterials` shader uniforms.
+   * illumination, below-bedrock Void darkening/fog, Blindness fog, camera-inside-opaque-block
+   * X-ray guard, and optionally syncs `VoxelMaterials` shader uniforms.
    */
   updateAtmosphere(
     dayFactor: number,
@@ -760,6 +777,7 @@ export class EffectsRenderer {
     voxelMaterials?: VoxelMaterials,
     sunAngle?: number,
     stormIntensity = 0,
+    atmosphereCtx?: AtmosphereContext,
   ): AtmosphereState {
     const d = Math.max(0, Math.min(1, dayFactor));
     const storm = Math.max(0, Math.min(1, stormIntensity));
@@ -791,8 +809,54 @@ export class EffectsRenderer {
 
     const baseFogFar = Math.max(64, renderDistance * 16);
     const stormFogScale = 1 - storm * 0.25;
-    const fogFar = Math.max(52, baseFogFar * stormFogScale);
-    const fogNear = Math.max(18, fogFar * (0.6 - storm * 0.1));
+    let fogFar = Math.max(52, baseFogFar * stormFogScale);
+    let fogNear = Math.max(18, fogFar * (0.6 - storm * 0.1));
+
+    // Dim sun and moon behind heavy thunderstorm clouds
+    let celestialFade = 1 - storm * 0.85;
+
+    // Below-bedrock Void atmosphere: smooth ramp MIN_Y + 4 (-60) -> MIN_Y (-64) so cameraY <= -64 is pitch-black!
+    const cameraY = atmosphereCtx?.cameraY;
+    if (cameraY !== undefined && Number.isFinite(cameraY) && cameraY < MIN_Y + 4) {
+      const rawVoid = Math.max(0, Math.min(1, (MIN_Y + 4 - cameraY) / 4));
+      const voidT = rawVoid * rawVoid * (3 - 2 * rawVoid);
+      this.currentSky.lerp(this.voidColor, voidT);
+      this.currentFog.lerp(this.voidColor, voidT);
+      fogNear = fogNear + (3.0 - fogNear) * voidT;
+      fogFar = fogFar + (20.0 - fogFar) * voidT;
+      celestialFade *= 1 - voidT;
+    }
+
+    // Blindness status effect: near-black claustrophobic fog (near 1.5, far 5.5)
+    const blindRaw = atmosphereCtx?.blindness ?? 0;
+    if (blindRaw > 0.001) {
+      const blindT = Math.max(0, Math.min(1, blindRaw));
+      this.currentSky.lerp(this.blindnessColor, blindT);
+      this.currentFog.lerp(this.blindnessColor, blindT);
+      fogNear = Math.min(fogNear, fogNear + (1.5 - fogNear) * blindT);
+      fogFar = Math.min(fogFar, fogFar + (5.5 - fogFar) * blindT);
+      celestialFade *= 1 - blindT;
+    }
+
+    // Eyes submerged inside Powder Snow: dense icy-white snow fog (~2m visibility, hides sun/moon)
+    const inPowderSnow = atmosphereCtx?.eyesInPowderSnow === true;
+    if (inPowderSnow) {
+      this.currentSky.copy(this.powderSnowColor);
+      this.currentFog.copy(this.powderSnowColor);
+      fogNear = 0.25;
+      fogFar = 2.2;
+      celestialFade = 0;
+    }
+
+    // Camera-inside-opaque-block guard: collapse fog immediately so FrontSide culling cannot X-ray caves
+    const inOpaque = atmosphereCtx?.eyesInOpaqueBlock === true;
+    if (inOpaque) {
+      this.currentSky.copy(this.suffocateColor);
+      this.currentFog.copy(this.suffocateColor);
+      fogNear = 0.0;
+      fogFar = 0.65;
+      celestialFade = 0;
+    }
 
     this.scene.background = this.currentSky;
     this.sceneFog.color.copy(this.currentFog);
@@ -804,18 +868,16 @@ export class EffectsRenderer {
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
 
-    // Dim sun and moon behind heavy thunderstorm clouds
-    const cloudFade = 1 - storm * 0.85;
-    this.sunMat.opacity = 0.95 * cloudFade;
-    this.moonMat.opacity = 0.85 * cloudFade;
+    this.sunMat.opacity = 0.95 * celestialFade;
+    this.moonMat.opacity = 0.85 * celestialFade;
 
     this.sunMesh.position.set(cosA * orbitRadius, sinA * orbitRadius, -orbitRadius * 0.28);
     this.sunMesh.lookAt(0, 0, 0);
-    this.sunMesh.visible = sinA > -0.18 && cloudFade > 0.05;
+    this.sunMesh.visible = !inOpaque && !inPowderSnow && sinA > -0.18 && celestialFade > 0.05;
 
     this.moonMesh.position.set(-cosA * orbitRadius, -sinA * orbitRadius, orbitRadius * 0.28);
     this.moonMesh.lookAt(0, 0, 0);
-    this.moonMesh.visible = -sinA > -0.18 && cloudFade > 0.05;
+    this.moonMesh.visible = !inOpaque && !inPowderSnow && -sinA > -0.18 && celestialFade > 0.05;
 
     // Slightly darken daylight illumination during storm, temporarily lift during lightning flash
     const stormDay = d * (1 - storm * 0.34);
@@ -834,15 +896,23 @@ export class EffectsRenderer {
     };
   }
 
-  /** Convenience helper driving atmosphere directly from the world tick clock & optional storm intensity. */
+  /** Convenience helper driving atmosphere directly from the world tick clock, storm intensity & camera context. */
   updateWorldTime(
     worldTime: number,
     renderDistance: number,
     voxelMaterials?: VoxelMaterials,
     stormIntensity = 0,
+    atmosphereCtx?: AtmosphereContext,
   ): AtmosphereState {
     const { dayFactor, sunAngle } = EffectsRenderer.computeDayCycle(worldTime);
-    return this.updateAtmosphere(dayFactor, renderDistance, voxelMaterials, sunAngle, stormIntensity);
+    return this.updateAtmosphere(
+      dayFactor,
+      renderDistance,
+      voxelMaterials,
+      sunAngle,
+      stormIntensity,
+      atmosphereCtx,
+    );
   }
 
   /** Positions or hides the crisp target-voxel wireframe outline box. */
@@ -1585,6 +1655,274 @@ export class EffectsRenderer {
       p.color.setHex(palette[i % palette.length]);
     }
     this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + bubbleCount);
+  }
+
+  /**
+   * Emits delicate swirling colored status-effect motes around `(x, y, z)` (Bug #7 Buffs),
+   * sized and placed outside the first-person eye near-plane so vision is never obstructed.
+   */
+  spawnStatusParticles(
+    x: number,
+    y: number,
+    z: number,
+    hexColor: number,
+    count = 4,
+  ): void {
+    const spawnCount = Math.min(Math.max(1, count), 12);
+    const baseColor = this.scratchColor.setHex(hexColor);
+    const camPos = this.skyGroup.position;
+
+    for (let i = 0; i < spawnCount; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 0.58 + Math.random() * 0.28; // 0.58..0.86m ring outside camera near-plane
+      let px = x + Math.cos(angle) * rad;
+      // Game.ts passes y = posY + 1.0 (or posY); keep motes in waist/chest band well below eye height
+      let py = y - 0.55 + Math.random() * 0.65;
+      let pz = z + Math.sin(angle) * rad;
+
+      // Extra safety against 1st-person eye occlusion if camera sits close to spawn height
+      const dxCam = px - camPos.x;
+      const dyCam = py - camPos.y;
+      const dzCam = pz - camPos.z;
+      if (dxCam * dxCam + dyCam * dyCam + dzCam * dzCam < 0.36) {
+        py = Math.min(py, camPos.y - 0.55);
+      }
+
+      p.active = true;
+      p.px = px;
+      p.py = py;
+      p.pz = pz;
+
+      p.vx = -Math.sin(angle) * (0.24 + Math.random() * 0.22);
+      p.vy = 0.26 + Math.random() * 0.28;
+      p.vz = Math.cos(angle) * (0.24 + Math.random() * 0.22);
+
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 4;
+      p.vry = (Math.random() - 0.5) * 5;
+
+      p.age = 0;
+      p.life = 0.45 + Math.random() * 0.28;
+      p.baseScale = 0.08 + Math.random() * 0.04;
+      p.gravityScale = -0.03;
+      p.drag = 2.4;
+      p.growOverLife = false;
+
+      const shade = 0.85 + Math.random() * 0.3;
+      p.color.setRGB(
+        Math.min(1, baseColor.r * shade),
+        Math.min(1, baseColor.g * shade),
+        Math.min(1, baseColor.b * shade),
+      );
+    }
+    this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + spawnCount);
+  }
+
+  /**
+   * Emits crisp miniature food-eating crumbs around `(x, y, z)` (Bug #2 Survival Eating),
+   * launched lower and forward/downward away from the camera near-plane.
+   */
+  spawnFoodCrumbs(
+    x: number,
+    y: number,
+    z: number,
+    hexColor: number,
+    count = 6,
+  ): void {
+    const spawnCount = Math.min(Math.max(1, count), 16);
+    const baseColor = this.scratchColor.setHex(hexColor);
+    const camPos = this.skyGroup.position;
+
+    // Horizontal forward vector away from camera so crumbs never fly backward into near-plane
+    let fwdX = x - camPos.x;
+    let fwdZ = z - camPos.z;
+    const fwdLen = Math.hypot(fwdX, fwdZ);
+    if (fwdLen > 1e-4) {
+      fwdX /= fwdLen;
+      fwdZ /= fwdLen;
+    } else {
+      fwdX = 0;
+      fwdZ = -1;
+    }
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+
+    for (let i = 0; i < spawnCount; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const lateral = (Math.random() - 0.5) * 0.16;
+      p.active = true;
+      p.px = x + fwdX * 0.14 + rightX * lateral;
+      p.py = y - 0.18 + (Math.random() - 0.5) * 0.06;
+      p.pz = z + fwdZ * 0.14 + rightZ * lateral;
+
+      const fwdSpeed = 0.65 + Math.random() * 0.65;
+      const sideSpeed = (Math.random() - 0.5) * 0.95;
+      p.vx = fwdX * fwdSpeed + rightX * sideSpeed;
+      p.vy = 0.12 + Math.random() * 0.42;
+      p.vz = fwdZ * fwdSpeed + rightZ * sideSpeed;
+
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 14;
+      p.vry = (Math.random() - 0.5) * 14;
+
+      p.age = 0;
+      p.life = 0.24 + Math.random() * 0.16;
+      p.baseScale = 0.07 + Math.random() * 0.04;
+      p.gravityScale = 1.15;
+      p.drag = 1.8;
+      p.growOverLife = false;
+
+      const shade = 0.78 + Math.random() * 0.35;
+      p.color.setRGB(
+        Math.min(1, baseColor.r * shade),
+        Math.min(1, baseColor.g * shade),
+        Math.min(1, baseColor.b * shade),
+      );
+    }
+    this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + spawnCount);
+  }
+
+  /**
+   * Emits a dramatic radial explosion shockwave of fire embers & billowing smoke plumes
+   * centered at `(x, y, z)` scaled to `radius` (TNT & blast effects).
+   */
+  spawnExplosion(x: number, y: number, z: number, radius = 4): void {
+    const r = Math.max(1, Math.min(10, radius));
+    const total = Math.min(60, Math.max(24, Math.round(r * 12)));
+    const firePalette = [0xfff6c4, 0xffbd38, 0xff6e1a];
+    const smokePalette = [0xebe9e6, 0x9c9895, 0x454248];
+
+    for (let i = 0; i < total; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const isFire = i < total * 0.35;
+      // Uniform spherical burst direction
+      const u = Math.random() * 2 - 1;
+      const theta = Math.random() * Math.PI * 2;
+      const sinPhi = Math.sqrt(Math.max(0, 1 - u * u));
+      const dx = sinPhi * Math.cos(theta);
+      const dy = u;
+      const dz = sinPhi * Math.sin(theta);
+
+      const startDist = (0.15 + Math.random() * 0.55) * r * (isFire ? 0.45 : 0.75);
+      const speed = (isFire ? 3.2 : 2.1) + Math.random() * (r * 0.95);
+
+      p.active = true;
+      p.px = x + dx * startDist;
+      p.py = y + dy * startDist;
+      p.pz = z + dz * startDist;
+
+      p.vx = dx * speed;
+      p.vy = dy * speed + (isFire ? 1.2 : 1.6);
+      p.vz = dz * speed;
+
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * (isFire ? 10 : 4);
+      p.vry = (Math.random() - 0.5) * (isFire ? 10 : 4);
+
+      p.age = 0;
+      p.life = isFire ? 0.28 + Math.random() * 0.25 : 0.65 + Math.random() * 0.55;
+      p.baseScale = isFire
+        ? 0.9 + Math.random() * 0.65
+        : 1.25 + Math.random() * (0.45 + r * 0.14);
+      p.gravityScale = isFire ? 0.15 : -0.14;
+      p.drag = isFire ? 3.2 : 2.1;
+      p.growOverLife = !isFire;
+      p.color.setHex(
+        isFire ? firePalette[i % firePalette.length] : smokePalette[i % smokePalette.length],
+      );
+    }
+    this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + total);
+  }
+
+  /**
+   * Emits buoyant rising smoke wisps at `(x, y, z)` (campfires, lit furnaces, primed TNT fuses, fire).
+   */
+  spawnSmoke(x: number, y: number, z: number, count = 6): void {
+    const spawnCount = Math.min(Math.max(1, count), 20);
+    const palette = [0x3d3b42, 0x625f69, 0x8a8692];
+
+    for (let i = 0; i < spawnCount; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.12 + Math.random() * 0.28;
+      p.active = true;
+      p.px = x + (Math.random() - 0.5) * 0.32;
+      p.py = y + Math.random() * 0.2;
+      p.pz = z + (Math.random() - 0.5) * 0.32;
+
+      p.vx = Math.cos(angle) * speed;
+      p.vy = 0.72 + Math.random() * 0.68;
+      p.vz = Math.sin(angle) * speed;
+
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 2.4;
+      p.vry = (Math.random() - 0.5) * 2.4;
+
+      p.age = 0;
+      p.life = 0.65 + Math.random() * 0.55;
+      p.baseScale = 0.55 + Math.random() * 0.45;
+      p.gravityScale = -0.11;
+      p.drag = 1.6;
+      p.growOverLife = true;
+      p.color.setHex(palette[i % palette.length]);
+    }
+    this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + spawnCount);
+  }
+
+  /**
+   * Emits softly drifting verdant lush-cave pollen spores around `(x, y, z)` (Spore Blossom).
+   */
+  spawnSporeParticles(x: number, y: number, z: number, count = 6): void {
+    const spawnCount = Math.min(Math.max(1, count), 18);
+    const palette = [0x8be870, 0xc2f79c, 0x5ec956, 0xd8ffb8];
+
+    for (let i = 0; i < spawnCount; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.14 + Math.random() * 0.36;
+      p.active = true;
+      p.px = x + (Math.random() - 0.5) * 1.4;
+      p.py = y - Math.random() * 0.6;
+      p.pz = z + (Math.random() - 0.5) * 1.4;
+
+      p.vx = Math.cos(angle) * speed;
+      p.vy = -0.12 - Math.random() * 0.22;
+      p.vz = Math.sin(angle) * speed;
+
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.vrx = (Math.random() - 0.5) * 2.2;
+      p.vry = (Math.random() - 0.5) * 2.2;
+
+      p.age = 0;
+      p.life = 1.15 + Math.random() * 0.85;
+      p.baseScale = 0.24 + Math.random() * 0.2;
+      p.gravityScale = 0.015;
+      p.drag = 1.4;
+      p.growOverLife = false;
+      p.color.setHex(palette[i % palette.length]);
+    }
+    this.activeParticleCount = Math.min(MAX_PARTICLES, this.activeParticleCount + spawnCount);
   }
 
   /**

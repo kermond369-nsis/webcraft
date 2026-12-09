@@ -47,6 +47,7 @@ import {
 
 /** Blocks popped/cleared cleanly when pushed into by a piston or pushed structure. */
 const BREAKABLE_ON_PUSH = new Set<number>([
+  // Existing Phase 1-2 breakables
   BlockId.REDSTONE_DUST,
   BlockId.REDSTONE_TORCH,
   BlockId.LEVER,
@@ -60,6 +61,60 @@ const BREAKABLE_ON_PUSH = new Set<number>([
   BlockId.IRON_DOOR,
   BlockId.OAK_DOOR,
   BlockId.OAK_LEAVES,
+  // Phase 4 & MC 1.17 fluids, fire, flora, leaves, caves & decorations
+  BlockId.LAVA,
+  BlockId.FIRE,
+  BlockId.COBWEB,
+  BlockId.CACTUS,
+  BlockId.CAVE_VINES,
+  BlockId.POINTED_DRIPSTONE,
+  BlockId.SMALL_AMETHYST_BUD,
+  BlockId.MEDIUM_AMETHYST_BUD,
+  BlockId.LARGE_AMETHYST_BUD,
+  BlockId.AMETHYST_CLUSTER,
+  BlockId.CANDLE,
+  BlockId.AMETHYST_CANDLE,
+  BlockId.VERDIGRIS_CANDLE,
+  BlockId.CRIMSON_CANDLE,
+  BlockId.MOSS_BLOCK,
+  BlockId.MOSS_CARPET,
+  BlockId.AZALEA,
+  BlockId.FLOWERING_AZALEA,
+  BlockId.AZALEA_LEAVES,
+  BlockId.FLOWERING_AZALEA_LEAVES,
+  BlockId.BIG_DRIPLEAF,
+  BlockId.SMALL_DRIPLEAF,
+  BlockId.SPORE_BLOSSOM,
+  BlockId.GLOW_LICHEN,
+  BlockId.HANGING_ROOTS,
+  BlockId.BIRCH_LEAVES,
+  BlockId.SPRUCE_LEAVES,
+  BlockId.LADDER,
+  BlockId.LANTERN,
+  BlockId.SOUL_LANTERN,
+  BlockId.SOUL_TORCH,
+  BlockId.CAMPFIRE,
+  BlockId.WHEAT_CROPS,
+  BlockId.SUGAR_CANE,
+  BlockId.OAK_SAPLING,
+  BlockId.BIRCH_SAPLING,
+  BlockId.SPRUCE_SAPLING,
+  BlockId.TALL_GRASS,
+  BlockId.POPPY,
+  BlockId.DANDELION,
+  BlockId.PUMPKIN,
+  BlockId.JACK_O_LANTERN,
+  BlockId.MELON,
+  // MC 1.17 Redstone plates, tripwire & rails
+  BlockId.OAK_PRESSURE_PLATE,
+  BlockId.LIGHT_WEIGHTED_PRESSURE_PLATE,
+  BlockId.HEAVY_WEIGHTED_PRESSURE_PLATE,
+  BlockId.TRIPWIRE_HOOK,
+  BlockId.TRIPWIRE,
+  BlockId.RAIL,
+  BlockId.POWERED_RAIL,
+  BlockId.DETECTOR_RAIL,
+  BlockId.ACTIVATOR_RAIL,
 ]);
 
 /** Blocks that can NEVER be moved or pushed into (in addition to extended pistons). */
@@ -68,8 +123,62 @@ const ALWAYS_IMMOVABLE = new Set<number>([
   BlockId.OBSIDIAN,
   BlockId.PISTON_HEAD,
   BlockId.CHEST,
+  BlockId.TRAPPED_CHEST,
+  BlockId.BARREL,
   BlockId.HOPPER,
+  BlockId.DISPENSER,
+  BlockId.DROPPER,
+  BlockId.FURNACE,
+  BlockId.BLAST_FURNACE,
+  BlockId.SMOKER,
+  BlockId.BREWING_STAND,
+  BlockId.JUKEBOX,
+  BlockId.LECTERN,
+  BlockId.ENCHANTING_TABLE,
+  BlockId.ANVIL,
+  BlockId.RED_BED,
+  BlockId.DAYLIGHT_DETECTOR,
+  BlockId.SCULK_SENSOR,
+  BlockId.BUDDING_AMETHYST,
 ]);
+
+/** Returns true for sticky adhesion blocks (`SLIME_BLOCK` and `HONEY_BLOCK`). */
+export function isStickyPistonBlock(blockId: BlockId | number): boolean {
+  return blockId === BlockId.SLIME_BLOCK || blockId === BlockId.HONEY_BLOCK;
+}
+
+/**
+ * Authentic Minecraft 1.15–1.17 adhesion rule:
+ * Both Slime Blocks and Honey Blocks adhere to adjacent movable blocks,
+ * EXCEPT `SLIME_BLOCK` and `HONEY_BLOCK` NEVER stick to each other!
+ */
+export function canStickyBlocksAdhere(
+  stickyId: BlockId | number,
+  neighborId: BlockId | number,
+): boolean {
+  if (stickyId === BlockId.SLIME_BLOCK && neighborId === BlockId.HONEY_BLOCK) return false;
+  if (stickyId === BlockId.HONEY_BLOCK && neighborId === BlockId.SLIME_BLOCK) return false;
+  return true;
+}
+
+/** World interface required by `PistonSystem` with optional drop hook for popped breakable blocks. */
+export interface PistonWorldAccess extends RedstoneWorldAccess {
+  /** Optional hook fired when a Piston breaks a breakable-on-push block (rails, torches, flowers, tripwire, etc.). */
+  onBreakableBlockPopped?: (
+    x: number,
+    y: number,
+    z: number,
+    blockId: BlockId,
+    meta: number,
+  ) => void;
+}
+
+/** Snapshot of a breakable block destroyed by a piston move (used for drops & Redstone cleanup). */
+export interface PoppedBreakableBlock {
+  pos: Vec3;
+  blockId: BlockId;
+  meta: number;
+}
 
 export interface PistonActionResult {
   moved: boolean;
@@ -81,6 +190,8 @@ export interface PistonActionResult {
   movedObservers: Vec3[];
   /** Visual interpolation descriptors emitted for this move. */
   animations: PistonMoveAnimation[];
+  /** Breakable blocks destroyed during this piston move (for Redstone/Tripwire/Rail cleanup). */
+  poppedBlocks?: PoppedBreakableBlock[];
 }
 
 interface ResolvedStructure {
@@ -126,14 +237,14 @@ export function isImmovableByPiston(blockId: BlockId | number, meta: number, y: 
  * resolution, 1-tick block-spitting, animation events, and player nudging.
  */
 export class PistonSystem {
-  private readonly world: RedstoneWorldAccess;
+  private readonly world: PistonWorldAccess;
   private readonly sound?: SoundEngine;
   private callbacks: RedstoneEventCallbacks;
   private readonly pistonStates = new Map<string, PistonRuntimeState>();
   private lastPlayerPos: Vec3 | null = null;
 
   constructor(
-    world: RedstoneWorldAccess,
+    world: PistonWorldAccess,
     sound?: SoundEngine,
     callbacks: RedstoneEventCallbacks = {},
   ) {
@@ -245,9 +356,10 @@ export class PistonSystem {
     }
 
     // 2. Clear breakable-on-push blocks (including partner half of doors)
+    const poppedBlocks: PoppedBreakableBlock[] = [];
     for (let i = 0; i < structure.toDestroy.length; i++) {
       const [bx, by, bz] = structure.toDestroy[i];
-      this.destroyBreakableBlock(bx, by, bz, affectedPositions);
+      this.destroyBreakableBlock(bx, by, bz, affectedPositions, poppedBlocks);
     }
 
     // 3. Clear vacated source cells & reset cached power
@@ -297,6 +409,7 @@ export class PistonSystem {
       affectedPositions,
       movedObservers,
       animations,
+      poppedBlocks,
     };
   }
 
@@ -427,9 +540,10 @@ export class PistonSystem {
     }
 
     // 2. Clear any breakable blocks crushed by pulled slime-attached blocks
+    const poppedBlocks: PoppedBreakableBlock[] = [];
     for (let i = 0; i < toDestroy.length; i++) {
       const [bx, by, bz] = toDestroy[i];
-      this.destroyBreakableBlock(bx, by, bz, affectedPositions);
+      this.destroyBreakableBlock(bx, by, bz, affectedPositions, poppedBlocks);
     }
 
     // 3. Clear vacated source positions of pulled blocks
@@ -470,6 +584,7 @@ export class PistonSystem {
       affectedPositions,
       movedObservers,
       animations,
+      poppedBlocks,
     };
   }
 
@@ -543,12 +658,15 @@ export class PistonSystem {
       const originKey = posKey(ox, oy, oz);
       if (pushSet.has(originKey)) return true;
 
-      // 1. Collect contiguous blocks dragged behind `origin` by Slime Blocks (-moveDir)
+      // 1. Collect contiguous blocks dragged behind `origin` by Slime / Honey Blocks (-moveDir)
       const behindChain: Vec3[] = [[ox, oy, oz]];
       let cx = ox;
       let cy = oy;
       let cz = oz;
-      while (this.world.getBlock(cx, cy, cz) === BlockId.SLIME_BLOCK) {
+      while (true) {
+        const curStickyId = this.world.getBlock(cx, cy, cz);
+        if (!isStickyPistonBlock(curStickyId)) break;
+
         const bx = cx - mdx;
         const by = cy - mdy;
         const bz = cz - mdz;
@@ -556,8 +674,13 @@ export class PistonSystem {
         if (isPistonBase(bx, by, bz) || isAirOrHead(bx, by, bz) || isBreakable(bx, by, bz)) {
           break;
         }
+        const behindId = this.world.getBlock(bx, by, bz);
+        // Authentic MC 1.15–1.17: Slime Blocks and Honey Blocks NEVER stick to each other!
+        if (!canStickyBlocksAdhere(curStickyId, behindId)) {
+          break;
+        }
         if (isBlockedImmovable(bx, by, bz)) {
-          // Slime breaks off cleanly from immovable blocks behind it
+          // Sticky block breaks off cleanly from immovable blocks behind it
           break;
         }
         if (pushSet.has(posKey(bx, by, bz))) {
@@ -621,6 +744,7 @@ export class PistonSystem {
     };
 
     const addBranchingBlocks = (sx: number, sy: number, sz: number): boolean => {
+      const sourceStickyId = this.world.getBlock(sx, sy, sz);
       for (let d = 0; d < 6; d++) {
         const ax = sx + DIR6_DX[d];
         const ay = sy + DIR6_DY[d];
@@ -628,8 +752,11 @@ export class PistonSystem {
         if (ay < MIN_Y || ay > MAX_Y) continue;
         if (pushSet.has(posKey(ax, ay, az))) continue;
         if (isAirOrHead(ax, ay, az) || isBreakable(ax, ay, az)) continue;
-        // Slime breaks off cleanly when adjacent to immovable blocks or the piston base
+        // Sticky blocks break off cleanly when adjacent to immovable blocks or the piston base
         if (isBlockedImmovable(ax, ay, az)) continue;
+        // Authentic MC 1.15–1.17: Slime Blocks and Honey Blocks NEVER adhere to each other!
+        const neighborId = this.world.getBlock(ax, ay, az);
+        if (!canStickyBlocksAdhere(sourceStickyId, neighborId)) continue;
 
         if (!addBlockLine(ax, ay, az)) {
           return false;
@@ -642,10 +769,10 @@ export class PistonSystem {
       return { canMove: false, toPush: [], toDestroy: [], moveDir };
     }
 
-    // BFS over all collected blocks: whenever a SLIME_BLOCK is included, adhere its neighbors
+    // BFS over all collected blocks: whenever a SLIME_BLOCK or HONEY_BLOCK is included, adhere its neighbors
     for (let i = 0; i < toPush.length; i++) {
       const [bx, by, bz] = toPush[i];
-      if (this.world.getBlock(bx, by, bz) === BlockId.SLIME_BLOCK) {
+      if (isStickyPistonBlock(this.world.getBlock(bx, by, bz))) {
         if (!addBranchingBlocks(bx, by, bz)) {
           return { canMove: false, toPush: [], toDestroy: [], moveDir };
         }
@@ -659,14 +786,31 @@ export class PistonSystem {
   // Helpers
   // =========================================================================
 
-  private destroyBreakableBlock(x: number, y: number, z: number, affected: Vec3[]): void {
+  private destroyBreakableBlock(
+    x: number,
+    y: number,
+    z: number,
+    affected: Vec3[],
+    poppedBlocks: PoppedBreakableBlock[],
+  ): void {
     const bId = this.world.getBlock(x, y, z);
+    if (bId === BlockId.AIR) return;
     const bMeta = this.world.getMeta(x, y, z);
     worldSetBlock(this.world, x, y, z, BlockId.AIR, 0);
     worldSetPower(this.world, x, y, z, 0);
     affected.push([x, y, z]);
+    poppedBlocks.push({ pos: [x, y, z], blockId: bId, meta: bMeta });
 
-    // Keep 2-block doors clean if one half is broken by a piston
+    // Emit drop callback for breakable items (skip intangible fluids/fire)
+    if (bId !== BlockId.WATER && bId !== BlockId.LAVA && bId !== BlockId.FIRE) {
+      if (this.callbacks.onBreakableBlockPopped) {
+        this.callbacks.onBreakableBlockPopped(x, y, z, bId, bMeta);
+      } else if (this.world.onBreakableBlockPopped) {
+        this.world.onBreakableBlockPopped(x, y, z, bId, bMeta);
+      }
+    }
+
+    // Keep 2-block doors clean if one half is broken by a piston (drop emitted once above)
     if (bId === BlockId.IRON_DOOR || bId === BlockId.OAK_DOOR) {
       const partnerY = isDoorUpper(bMeta) ? y - 1 : y + 1;
       if (partnerY >= MIN_Y && partnerY <= MAX_Y && this.world.getBlock(x, partnerY, z) === bId) {

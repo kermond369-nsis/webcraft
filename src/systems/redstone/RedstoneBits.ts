@@ -34,7 +34,7 @@ import type {
   PistonMoveAnimation,
   Vec3,
 } from '../../core/types';
-import { BlockId } from '../../voxel/BlockRegistry';
+import { BlockId, getMaxStackSize } from '../../voxel/BlockRegistry';
 import { NOTE_PITCH_NAMES } from '../../audio/SoundEngine';
 
 // =========================================================================
@@ -465,24 +465,30 @@ export function createEmptySlots(count: number): InventorySlot[] {
 }
 
 /**
- * Computes authentic Minecraft Comparator signal strength (`0..15`) from container slots:
- * `Math.floor((totalCount / maxCapacity) * 14) + (totalCount > 0 ? 1 : 0)`.
+ * Computes authentic Minecraft 1.17 Comparator signal strength (`0..15`) from container slots,
+ * weighting each slot by its item's `getMaxStackSize` (`1`, `16`, or `64`):
+ * `signal = countSum > 0 ? Math.floor(1 + (fractionSum / slotCapacity) * 14) : 0`.
  */
 export function computeContainerSignalFromSlots(
   slots: readonly InventorySlot[],
   slotCapacity: number = slots.length,
 ): number {
   if (slotCapacity <= 0) return 0;
-  let totalCount = 0;
-  const maxCap = slotCapacity * MAX_STACK_SIZE;
+  let countSum = 0;
+  let fractionSum = 0;
   for (let i = 0; i < slots.length && i < slotCapacity; i++) {
     const s = slots[i];
     if (s && s.blockId !== BlockId.AIR && s.count > 0) {
-      totalCount += Math.min(MAX_STACK_SIZE, Math.floor(s.count));
+      const maxStack = Math.max(1, getMaxStackSize(s.blockId));
+      const clamped = Math.min(maxStack, Math.floor(s.count));
+      if (clamped > 0) {
+        countSum += clamped;
+        fractionSum += clamped / maxStack;
+      }
     }
   }
-  if (totalCount <= 0) return 0;
-  return Math.min(15, Math.floor((totalCount / maxCap) * 14) + 1);
+  if (countSum <= 0) return 0;
+  return Math.max(0, Math.min(15, Math.floor(1 + (fractionSum / slotCapacity) * 14)));
 }
 
 /** Returns a localized crosshair interaction prompt for interactive Redstone blocks. */
@@ -584,6 +590,8 @@ export interface RedstoneEventCallbacks {
   onNoteParticle?: (pos: Vec3, pitch: number) => void;
   /** Fired whenever an open Chest/Hopper's slots change (e.g. via Hopper transfer). */
   onContainerUpdated?: (state: ContainerState) => void;
+  /** Fired whenever a Piston pops a breakable block (rails, torches, flowers, tripwire, etc.) so caller can spawn 3D drops. */
+  onBreakableBlockPopped?: (x: number, y: number, z: number, blockId: BlockId, meta: number) => void;
 }
 
 /** Detailed Redstone inspection telemetry for F3 DebugOverlay & HUD hints. */

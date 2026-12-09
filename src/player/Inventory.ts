@@ -1,19 +1,29 @@
 import type { CraftingIngredient, InventorySlot } from '../core/types';
-import { BlockId, getMaxStackSize } from '../voxel/BlockRegistry';
+import { BlockId, getArmorProps, getMaxStackSize } from '../voxel/BlockRegistry';
 
 export const HOTBAR_SIZE = 9;
 export const BACKPACK_SIZE = 27;
-export const INVENTORY_SIZE = HOTBAR_SIZE + BACKPACK_SIZE; // 36 slots total
+export const INVENTORY_SIZE = HOTBAR_SIZE + BACKPACK_SIZE; // 36 slots total (strictly preserved for save compat)
+export const ARMOR_SIZE = 4; // 0=helmet, 1=chestplate, 2=leggings, 3=boots
 export const MAX_STACK_SIZE = 64;
 
 export type InventoryChangeListener = () => void;
+
+/** Aggregated equipment defense stats derived from the 4 armor slots. */
+export interface ArmorStats {
+  defense: number;
+  toughness: number;
+  preventsFreeze: boolean;
+  hasHelmet: boolean;
+  hasLeatherBoots: boolean;
+}
 
 /**
  * Starter kit granted for fresh worlds:
  * - Slots 0..5: torches, glow lanterns, building materials for immediate cave exploration
  * - Slots 6..8: Copper Pickaxe, Copper Axe, Spyglass
- * - Slots 9..13 (backpack): Honeycomb ×16, Glow Berries ×8, Flint & Steel ×1,
- *   Snow Boots ×1, and Beeswax Candles ×4 for immediate Phase 3 & 4 exploration
+ * - Slots 9..16 (backpack): Honeycomb ×16, Glow Berries ×8, Flint & Steel ×1,
+ *   Snow Boots ×1, Beeswax Candles ×4, Bread ×8, Golden Apple ×1, Crafting Table ×1
  */
 export const STARTER_KIT: ReadonlyArray<{ blockId: BlockId; count: number }> = [
   { blockId: BlockId.TORCH, count: 32 },
@@ -30,21 +40,30 @@ export const STARTER_KIT: ReadonlyArray<{ blockId: BlockId; count: number }> = [
   { blockId: BlockId.FLINT_AND_STEEL, count: 1 },
   { blockId: BlockId.LEATHER_BOOTS, count: 1 },
   { blockId: BlockId.CANDLE, count: 4 },
+  { blockId: BlockId.BREAD, count: 8 },
+  { blockId: BlockId.GOLDEN_APPLE, count: 1 },
+  { blockId: BlockId.CRAFTING_TABLE, count: 1 },
 ];
 
 /**
- * 36-slot player inventory:
+ * 36-slot player inventory + 4 dedicated armor equipment slots:
  * - Slots 0..8: Hotbar
  * - Slots 9..35: Main Backpack
- * Per-item stack limits respected via `getMaxStackSize(blockId)` (tools/spyglass = 1, blocks/materials = 64).
+ * - Armor 0..3: Helmet, Chestplate, Leggings, Boots
+ * Per-item stack limits respected via `getMaxStackSize(blockId)`.
  */
 export class Inventory {
   private readonly slots: InventorySlot[];
+  private readonly armorSlots: InventorySlot[];
   private selectedIndex = 0;
   private readonly listeners = new Set<InventoryChangeListener>();
 
   constructor(useStarterKit = true) {
     this.slots = Array.from({ length: INVENTORY_SIZE }, () => ({
+      blockId: BlockId.AIR,
+      count: 0,
+    }));
+    this.armorSlots = Array.from({ length: ARMOR_SIZE }, () => ({
       blockId: BlockId.AIR,
       count: 0,
     }));
@@ -79,6 +98,10 @@ export class Inventory {
       this.slots[i].blockId = BlockId.AIR;
       this.slots[i].count = 0;
     }
+    for (let i = 0; i < ARMOR_SIZE; i++) {
+      this.armorSlots[i].blockId = BlockId.AIR;
+      this.armorSlots[i].count = 0;
+    }
     this.selectedIndex = 0;
     this.emitChange();
   }
@@ -87,6 +110,10 @@ export class Inventory {
     for (let i = 0; i < INVENTORY_SIZE; i++) {
       this.slots[i].blockId = BlockId.AIR;
       this.slots[i].count = 0;
+    }
+    for (let i = 0; i < ARMOR_SIZE; i++) {
+      this.armorSlots[i].blockId = BlockId.AIR;
+      this.armorSlots[i].count = 0;
     }
     for (let i = 0; i < STARTER_KIT.length && i < INVENTORY_SIZE; i++) {
       const entry = STARTER_KIT[i];
@@ -452,6 +479,237 @@ export class Inventory {
     this.emitChange();
   }
 
+  // =========================================================================
+  // Armor Equipment Slots (0=Helmet, 1=Chestplate, 2=Leggings, 3=Boots)
+  // =========================================================================
+
+  public getArmorSlot(index: number): InventorySlot {
+    if (index < 0 || index >= ARMOR_SIZE) {
+      return { blockId: BlockId.AIR, count: 0 };
+    }
+    return this.armorSlots[index];
+  }
+
+  public getArmorSlots(): readonly InventorySlot[] {
+    return this.armorSlots;
+  }
+
+  /**
+   * Sets armor slot `index` (`0..3`). Clearing (`AIR` or `count <= 0`) always succeeds;
+   * non-empty items are validated against `getArmorProps(blockId)?.slot === index`.
+   */
+  public setArmorSlot(index: number, slot: InventorySlot): boolean {
+    if (index < 0 || index >= ARMOR_SIZE) return false;
+    if (!slot || slot.blockId === BlockId.AIR || slot.count <= 0) {
+      this.armorSlots[index].blockId = BlockId.AIR;
+      this.armorSlots[index].count = 0;
+      this.emitChange();
+      return true;
+    }
+
+    const props = getArmorProps(slot.blockId);
+    if (!props || props.slot !== index) {
+      return false;
+    }
+    this.armorSlots[index].blockId = slot.blockId;
+    this.armorSlots[index].count = 1;
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Equips an armor item from inventory slot `invIdx` into its matching armor slot,
+   * returning any previously worn piece back into `invIdx`.
+   */
+  public tryEquipArmorFromSlot(invIdx: number): boolean {
+    if (invIdx < 0 || invIdx >= INVENTORY_SIZE) return false;
+    const src = this.slots[invIdx];
+    if (src.blockId === BlockId.AIR || src.count <= 0) return false;
+
+    const props = getArmorProps(src.blockId);
+    if (!props) return false;
+
+    const armorIdx = props.slot;
+    const prevId = this.armorSlots[armorIdx].blockId;
+    const prevCount = this.armorSlots[armorIdx].count;
+
+    this.armorSlots[armorIdx].blockId = src.blockId;
+    this.armorSlots[armorIdx].count = 1;
+
+    if (src.count > 1) {
+      src.count -= 1;
+      if (prevId !== BlockId.AIR && prevCount > 0) {
+        this.addItem(prevId, prevCount);
+      }
+    } else if (prevId !== BlockId.AIR && prevCount > 0) {
+      src.blockId = prevId;
+      src.count = prevCount;
+    } else {
+      src.blockId = BlockId.AIR;
+      src.count = 0;
+    }
+
+    this.emitChange();
+    return true;
+  }
+
+  /**
+   * Swaps armor slot `armorIdx` (`0..3`) with inventory slot `invIdx` (`0..35`).
+   * If `invIdx` is empty, unequips the armor into `invIdx`.
+   * If `invIdx` holds a valid armor piece for `armorIdx`, swaps them cleanly.
+   */
+  public swapArmorWithSlot(armorIdx: number, invIdx: number): boolean {
+    if (armorIdx < 0 || armorIdx >= ARMOR_SIZE || invIdx < 0 || invIdx >= INVENTORY_SIZE) {
+      return false;
+    }
+
+    const armor = this.armorSlots[armorIdx];
+    const inv = this.slots[invIdx];
+
+    if (inv.blockId === BlockId.AIR || inv.count <= 0) {
+      if (armor.blockId === BlockId.AIR || armor.count <= 0) return false;
+      inv.blockId = armor.blockId;
+      inv.count = 1;
+      armor.blockId = BlockId.AIR;
+      armor.count = 0;
+      this.emitChange();
+      return true;
+    }
+
+    const props = getArmorProps(inv.blockId);
+    if (!props || props.slot !== armorIdx) {
+      return false;
+    }
+
+    const prevArmorId = armor.blockId;
+    const prevArmorCount = armor.count;
+    armor.blockId = inv.blockId;
+    armor.count = 1;
+
+    if (inv.count > 1) {
+      inv.count -= 1;
+      if (prevArmorId !== BlockId.AIR && prevArmorCount > 0) {
+        this.addItem(prevArmorId, prevArmorCount);
+      }
+    } else if (prevArmorId !== BlockId.AIR && prevArmorCount > 0) {
+      inv.blockId = prevArmorId;
+      inv.count = prevArmorCount;
+    } else {
+      inv.blockId = BlockId.AIR;
+      inv.count = 0;
+    }
+
+    this.emitChange();
+    return true;
+  }
+
+  /** Computes combined MC 1.17 defense, toughness, freeze protection, helmet & snow boots flags. */
+  public getArmorStats(): ArmorStats {
+    let defense = 0;
+    let toughness = 0;
+    let preventsFreeze = false;
+
+    for (let i = 0; i < ARMOR_SIZE; i++) {
+      const slot = this.armorSlots[i];
+      if (slot.blockId === BlockId.AIR || slot.count <= 0) continue;
+      const props = getArmorProps(slot.blockId);
+      if (!props) continue;
+      defense += props.defense;
+      toughness += props.toughness;
+      if (props.preventsFreeze || props.material === 'leather') {
+        preventsFreeze = true;
+      }
+    }
+
+    const hasHelmet =
+      this.armorSlots[0].blockId !== BlockId.AIR && this.armorSlots[0].count > 0;
+    const hasLeatherBoots =
+      this.armorSlots[3].blockId === BlockId.LEATHER_BOOTS && this.armorSlots[3].count > 0;
+
+    return {
+      defense,
+      toughness,
+      preventsFreeze,
+      hasHelmet,
+      hasLeatherBoots,
+    };
+  }
+
+  // =========================================================================
+  // Item Pickup, Drop & Death Drain Helpers
+  // =========================================================================
+
+  /** Returns true if the 36-slot inventory has room for at least `count` (default 1) of `blockId`. */
+  public canAccept(blockId: BlockId | number, count = 1): boolean {
+    if (blockId === BlockId.AIR || count <= 0) return false;
+    const needed = Math.max(1, Math.floor(count));
+    const maxStack = getMaxStackSize(blockId);
+    let capacity = 0;
+
+    for (let i = 0; i < INVENTORY_SIZE; i++) {
+      const slot = this.slots[i];
+      if (slot.blockId === BlockId.AIR || slot.count <= 0) {
+        capacity += maxStack;
+      } else if (slot.blockId === blockId && slot.count < maxStack) {
+        capacity += maxStack - slot.count;
+      }
+      if (capacity >= needed) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Removes up to `count` items from the selected hotbar slot and returns the removed
+   * `{ blockId, count }`, or `null` if the selected slot is empty (used for `Q` / `Ctrl+Q`).
+   */
+  public consumeFromSelected(count = 1): { blockId: BlockId; count: number } | null {
+    if (count <= 0) return null;
+    const slot = this.slots[this.selectedIndex];
+    if (slot.blockId === BlockId.AIR || slot.count <= 0) return null;
+
+    const take = Math.min(slot.count, Math.floor(count));
+    const removedId = slot.blockId as BlockId;
+    slot.count -= take;
+    if (slot.count <= 0) {
+      slot.blockId = BlockId.AIR;
+      slot.count = 0;
+    }
+    this.emitChange();
+    return { blockId: removedId, count: take };
+  }
+
+  /**
+   * Drains and clears ALL 36 inventory slots and all 4 armor slots, returning every
+   * non-empty stack for Survival death item-entity scattering.
+   */
+  public drainAllSlotsAndArmor(): Array<{ blockId: BlockId; count: number }> {
+    const drained: Array<{ blockId: BlockId; count: number }> = [];
+    for (let i = 0; i < INVENTORY_SIZE; i++) {
+      const slot = this.slots[i];
+      if (slot.blockId !== BlockId.AIR && slot.count > 0) {
+        drained.push({ blockId: slot.blockId as BlockId, count: slot.count });
+        slot.blockId = BlockId.AIR;
+        slot.count = 0;
+      }
+    }
+    for (let i = 0; i < ARMOR_SIZE; i++) {
+      const slot = this.armorSlots[i];
+      if (slot.blockId !== BlockId.AIR && slot.count > 0) {
+        drained.push({ blockId: slot.blockId as BlockId, count: slot.count });
+        slot.blockId = BlockId.AIR;
+        slot.count = 0;
+      }
+    }
+    if (drained.length > 0) {
+      this.emitChange();
+    }
+    return drained;
+  }
+
+  // =========================================================================
+  // Persistence (36-slot Inventory + Separate 4-slot Armor with Legacy Migration)
+  // =========================================================================
+
   public serialize(): InventorySlot[] {
     return this.slots.map((slot) => ({
       blockId: slot.blockId,
@@ -472,6 +730,46 @@ export class Inventory {
         this.slots[i].count = 0;
       }
     }
+    this.emitChange();
+  }
+
+  public serializeArmor(): InventorySlot[] {
+    return this.armorSlots.map((slot) => ({
+      blockId: slot.blockId,
+      count: slot.count,
+    }));
+  }
+
+  /**
+   * Restores the 4 armor slots. If `saved` is absent (pre-Wave-2 save) and
+   * `legacySnowBoots === true`, auto-migrates Snow Boots into armor slot 3 (boots).
+   */
+  public deserializeArmor(
+    saved: readonly InventorySlot[] | null | undefined,
+    legacySnowBoots = false,
+  ): void {
+    for (let i = 0; i < ARMOR_SIZE; i++) {
+      this.armorSlots[i].blockId = BlockId.AIR;
+      this.armorSlots[i].count = 0;
+    }
+
+    if (Array.isArray(saved) && saved.length > 0) {
+      for (let i = 0; i < ARMOR_SIZE; i++) {
+        const entry = saved[i];
+        if (entry && entry.blockId > 0 && entry.count > 0) {
+          const id = Math.floor(entry.blockId);
+          const props = getArmorProps(id);
+          if (props && props.slot === i) {
+            this.armorSlots[i].blockId = id;
+            this.armorSlots[i].count = 1;
+          }
+        }
+      }
+    } else if (legacySnowBoots) {
+      this.armorSlots[3].blockId = BlockId.LEATHER_BOOTS;
+      this.armorSlots[3].count = 1;
+    }
+
     this.emitChange();
   }
 }

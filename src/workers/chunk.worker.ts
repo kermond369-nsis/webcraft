@@ -97,7 +97,7 @@ function createWorkerMeshAccessor(chunk: Chunk, worldGen: WorldGenerator): World
 
   return {
     getBlock(wx: number, wy: number, wz: number): number {
-      if (wy < MIN_Y) return BlockId.BEDROCK;
+      if (wy < MIN_Y) return BlockId.AIR;
       if (wy > MAX_Y) return BlockId.AIR;
       const lx = wx - baseX;
       const lz = wz - baseZ;
