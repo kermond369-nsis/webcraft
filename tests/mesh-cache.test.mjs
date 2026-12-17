@@ -12,10 +12,55 @@ const { WorldGenerator } = await vite.ssrLoadModule('/src/world/WorldGenerator.t
 const { Chunk } = await vite.ssrLoadModule('/src/voxel/Chunk.ts');
 const { computeInitialChunkLight } =
   await vite.ssrLoadModule('/src/voxel/LightingEngine.ts');
-const { BlockId } = await vite.ssrLoadModule('/src/voxel/BlockRegistry.ts');
-const { meshChunk } = await vite.ssrLoadModule('/src/voxel/GreedyMesher.ts');
+const { BlockId, TextureId } = await vite.ssrLoadModule('/src/voxel/BlockRegistry.ts');
+const { meshChunk, meshSubChunk } = await vite.ssrLoadModule('/src/voxel/GreedyMesher.ts');
 const { createWorkerMeshAccessor } =
   await vite.ssrLoadModule('/src/voxel/mesh/WorkerMeshAccessor.ts');
+
+test('a negative-coordinate geode crossing the worker skirt matches direct terrain queries', () => {
+  const generator = new WorldGenerator(117);
+  const accessor = createWorkerMeshAccessor(new Chunk(-2, -3), generator);
+  // The geode centered at (-16, -42, -35) cuts through the east border.
+  let crystals = 0;
+  for (let z = -49; z <= -32; z++) {
+    for (let y = -64; y <= 63; y++) {
+      const id = accessor.getBlock(-16, y, z);
+      assert.equal(id, generator.getTerrainBlockAt(-16, y, z));
+      if (id === BlockId.AMETHYST_BLOCK || id === BlockId.BUDDING_AMETHYST) crystals++;
+    }
+  }
+  assert.ok(crystals > 0);
+});
+
+test('face masks keep both row endpoints, directional textures and distinct render passes', () => {
+  const chunk = new Chunk(0, 0);
+  const world = {
+    getBlock(x, y, z) {
+      const blocked = (x === -1 && y === 0 && z === 15) || (x === 16 && y === 15 && z === 0);
+      return blocked ? BlockId.STONE : BlockId.AIR;
+    },
+    getMeta: () => 0,
+    getLightByte: () => 0xf0,
+  };
+  chunk.setBlock(0, 0, 15, BlockId.OBSERVER, 2);
+  chunk.setBlock(15, 15, 0, BlockId.STONE);
+  chunk.setBlock(0, 8, 5, BlockId.GLASS);
+  chunk.setBlock(15, 8, 5, BlockId.WATER);
+  const mesh = meshSubChunk(chunk, 4, world);
+  assert.equal(mesh.opaque.indices.length, 10 * 6);
+  assert.equal(mesh.custom.indices.length, 6 * 6);
+  assert.equal(mesh.translucent.indices.length, 6 * 6);
+  const front = mesh.opaque.surface.findIndex((value, i) => i % 4 === 0 && value === TextureId.OBSERVER_FRONT);
+  assert.ok(front >= 0);
+  assert.equal(mesh.opaque.normals[front + 2], 127);
+
+  chunk.setBlock(0, 0, 15, BlockId.AIR);
+  chunk.setBlock(0, 8, 5, BlockId.AIR);
+  chunk.setBlock(15, 8, 5, BlockId.AIR);
+  const edited = meshSubChunk(chunk, 4, world);
+  assert.equal(edited.opaque.indices.length, 5 * 6);
+  assert.equal(edited.custom.indices.length + edited.translucent.indices.length, 0);
+});
 
 const fixtures = [
   { seed: 20250117, cx: -3, cz: -2 },

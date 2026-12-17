@@ -1,7 +1,7 @@
-import { BlockId, getBlockDef } from '../BlockRegistry';
+import { getBlockDef } from '../BlockRegistry';
 import { Chunk, SUBCHUNK_SIZE, subIndex } from '../Chunk';
 import { MeshBuilder } from './MeshBuffer';
-import { padIdx, scratchBlocks18, scratchLight18 } from './Neighborhood';
+import { detailRows, padIdx, scratchBlocks18, scratchLight18 } from './Neighborhood';
 import type {
   CustomBlockContext,
   CustomShapeBuilder,
@@ -37,9 +37,11 @@ export function buildCustomPass(
 
   for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
     for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-      for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
+      let candidates = detailRows[ly * SUBCHUNK_SIZE + lz];
+      while (candidates) {
+        const lx = 31 - Math.clz32(candidates & -candidates);
+        candidates &= candidates - 1;
         const blockId = scratchBlocks18[padIdx(lx, ly, lz)];
-        if (blockId === BlockId.AIR) continue;
 
         const def = getBlockDef(blockId);
         if ((def.opaque && def.shape === 'cube') || def.translucent) continue;

@@ -1081,9 +1081,9 @@ export class WorldGenerator {
           // -----------------------------------------------------------------
           // Pass A (top-down): decorate ceilings with DRIPSTONE_BLOCK & hanging stalactites
           for (let wy = maxCaveY; wy >= MIN_Y + 5; wy--) {
+            if (chunk.getBlock(lx, wy - 1, lz) !== BlockId.AIR) continue;
             const cur = chunk.getBlock(lx, wy, lz);
             if (!isNaturalCaveRock(cur)) continue;
-            if (chunk.getBlock(lx, wy - 1, lz) !== BlockId.AIR) continue;
 
             // Coat ceiling rock with earthy Dripstone Block (1..2 blocks thick)
             chunk.setBlock(lx, wy, lz, BlockId.DRIPSTONE_BLOCK, 0, false);
@@ -1111,9 +1111,9 @@ export class WorldGenerator {
           // Pass B (bottom-up): decorate floors with DRIPSTONE_BLOCK & floor stalagmites
           // (automatically merging into `tip_merge = 4` if a stalagmite meets a stalactite tip!)
           for (let wy = MIN_Y + 4; wy <= maxCaveY - 2; wy++) {
+            if (chunk.getBlock(lx, wy + 1, lz) !== BlockId.AIR) continue;
             const cur = chunk.getBlock(lx, wy, lz);
             if (!isNaturalCaveRock(cur)) continue;
-            if (chunk.getBlock(lx, wy + 1, lz) !== BlockId.AIR) continue;
 
             // Coat floor rock with Dripstone Block (1..2 blocks thick)
             chunk.setBlock(lx, wy, lz, BlockId.DRIPSTONE_BLOCK, 0, false);
@@ -1164,9 +1164,9 @@ export class WorldGenerator {
 
           // Pass A (top-down): Moss/Rooted Dirt ceiling, Hanging Roots, Spore Blossoms & Cave Vines
           for (let wy = lushMaxY; wy >= lushMinY; wy--) {
+            if (chunk.getBlock(lx, wy - 1, lz) !== BlockId.AIR) continue;
             const cur = chunk.getBlock(lx, wy, lz);
             if (!isNaturalCaveRock(cur)) continue;
-            if (chunk.getBlock(lx, wy - 1, lz) !== BlockId.AIR) continue;
 
             // Measure contiguous air clearance downward (up to 9 blocks)
             let airSpan = 0;
@@ -1203,10 +1203,10 @@ export class WorldGenerator {
 
           // Pass B (bottom-up): Moss Block & Clay pool floors, Moss Carpet, Azaleas & Dripleaves
           for (let wy = lushMinY; wy <= lushMaxY - 2; wy++) {
-            const cur = chunk.getBlock(lx, wy, lz);
-            if (!isNaturalCaveRock(cur)) continue;
             const above = chunk.getBlock(lx, wy + 1, lz);
             if (above !== BlockId.AIR && above !== BlockId.WATER) continue;
+            const cur = chunk.getBlock(lx, wy, lz);
+            if (!isNaturalCaveRock(cur)) continue;
 
             const poolVal = this.gravelNoise.noise2D(wx * 0.14 + 17.4, wz * 0.14 - 23.8);
             const isClayPatch = above === BlockId.WATER || poolVal > 0.36;

@@ -7,7 +7,7 @@ import {
   SUBCHUNK_SIZE,
 } from '../Chunk';
 import type { WorldMeshAccessor } from './MeshContracts';
-import { fastIsOpaque, LUT_SIZE, lutOpaqueCube } from './MeshRegistry';
+import { fastIsOpaque, lutOpaqueCube } from './MeshRegistry';
 
 export const PAD_DIM = SUBCHUNK_SIZE + 2;
 export const PAD_SLICE = PAD_DIM * PAD_DIM;
@@ -15,6 +15,8 @@ const PAD_VOL = PAD_DIM * PAD_DIM * PAD_DIM;
 
 export const scratchBlocks18 = new Uint16Array(PAD_VOL);
 export const scratchLight18 = new Uint8Array(PAD_VOL);
+/** One bit per local X. Custom and translucent passes share these candidate rows. */
+export const detailRows = new Uint16Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
 
 export function padIdx(lx: number, ly: number, lz: number): number {
   return (ly + 1) * PAD_SLICE + (lz + 1) * PAD_DIM + (lx + 1);
@@ -31,24 +33,27 @@ export function fillNeighborhoodCache(
   const baseZ = chunk.cz * CHUNK_SIZE;
 
   let hasNonOpaqueCube = false;
+  detailRows.fill(0);
   if (sub !== null) {
     const sBlocks = sub.blocks;
     const sLight = sub.light;
-    for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
+    const cubes = lutOpaqueCube;
+    const size = SUBCHUNK_SIZE;
+    for (let ly = 0; ly < size; ly++) {
       const dstYOff = (ly + 1) * PAD_SLICE;
       const srcYOff = ly << 8;
-      for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
+      for (let lz = 0; lz < size; lz++) {
         const dstOff = dstYOff + (lz + 1) * PAD_DIM + 1;
         const srcOff = srcYOff | (lz << 4);
-        scratchBlocks18.set(sBlocks.subarray(srcOff, srcOff + SUBCHUNK_SIZE), dstOff);
-        scratchLight18.set(sLight.subarray(srcOff, srcOff + SUBCHUNK_SIZE), dstOff);
-      }
-    }
-    for (let i = 0; i < 4096; i++) {
-      const b = sBlocks[i];
-      if (b !== 0 && (b >= LUT_SIZE || lutOpaqueCube[b] === 0)) {
-        hasNonOpaqueCube = true;
-        break;
+        let mask = 0;
+        for (let lx = 0; lx < size; lx++) {
+          const id = sBlocks[srcOff + lx];
+          scratchBlocks18[dstOff + lx] = id;
+          scratchLight18[dstOff + lx] = sLight[srcOff + lx];
+          if (id !== 0 && !cubes[id]) mask |= 1 << lx;
+        }
+        detailRows[ly * size + lz] = mask;
+        if (mask) hasNonOpaqueCube = true;
       }
     }
   } else {

@@ -45,6 +45,8 @@ export function createWorkerMeshAccessor(
     surfaceHeightCacheHits: 0,
   };
 
+  // The generator's candidate set already includes the one-voxel border.
+  const geodes = worldGen.getGeodesNearChunk(chunk.cx, chunk.cz);
   const skirtHeights = new Int16Array(18 * 18);
   skirtHeights.fill(-32768);
 
@@ -65,7 +67,10 @@ export function createWorkerMeshAccessor(
     const lx = wx - baseX;
     const lz = wz - baseZ;
     stats.terrainQueries++;
-    return worldGen.getTerrainBlockAt(wx, wy, wz, getSkirtHeight(lx, lz));
+    return worldGen.getTerrainBlockAt(
+      wx, wy, wz, getSkirtHeight(lx, lz),
+      undefined, undefined, undefined, undefined, geodes,
+    );
   };
 
   const readBlockUncached = (wx: number, wy: number, wz: number): number => {

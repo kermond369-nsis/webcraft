@@ -3,7 +3,7 @@ import { Chunk, SUBCHUNK_SIZE, subIndex } from '../Chunk';
 import { MeshBuilder } from './MeshBuffer';
 import type { TranslucentBlockContext, WorldMeshAccessor } from './MeshContracts';
 import { getTranslucentBlockBuilder, fastIsOpaque } from './MeshRegistry';
-import { PAD_SLICE, padIdx, scratchBlocks18, scratchLight18 } from './Neighborhood';
+import { detailRows, PAD_SLICE, padIdx, scratchBlocks18, scratchLight18 } from './Neighborhood';
 
 const scratchWaterMask = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
 
@@ -76,10 +76,12 @@ export function buildTranslucentPass(
     scratchWaterMask.fill(0);
 
     for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-      for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
+      let candidates = detailRows[ly * SUBCHUNK_SIZE + lz];
+      while (candidates) {
+        const lx = 31 - Math.clz32(candidates & -candidates);
+        candidates &= candidates - 1;
         const cIdx = padIdx(lx, ly, lz);
         const blockId = scratchBlocks18[cIdx];
-        if (blockId === BlockId.AIR) continue;
 
         const def = getBlockDef(blockId);
         if ((def.opaque && def.shape === 'cube') || !def.translucent) continue;

@@ -20,8 +20,42 @@ import {
 
 const scratchMaskA = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
 const scratchMaskB = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
+const occlusion = new Uint8Array(PAD_SLICE * PAD_DIM);
+const faceRows = FACES.map(() => new Uint16Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE));
+
+/** A row is indexed by (depth, v). Bit u marks a visible face in that row. */
+function collectVisibleFaces(): void {
+  const blocks = scratchBlocks18;
+  const cubes = lutOpaqueCube;
+  const size = SUBCHUNK_SIZE;
+  const strideZ = PAD_DIM;
+  const strideY = PAD_SLICE;
+  const opaque = fastIsOpaque;
+  for (let i = 0; i < blocks.length; i++) occlusion[i] = opaque(blocks[i]);
+  for (const rows of faceRows) rows.fill(0);
+  const [east, west, top, bottom, south, north] = faceRows;
+  for (let y = 0; y < size; y++) {
+    for (let z = 0; z < size; z++) {
+      const start = padIdx(0, y, z);
+      for (let x = 0; x < size; x++) {
+        const i = start + x;
+        if (!occlusion[i]) continue;
+        const id = blocks[i];
+        if (id < cubes.length ? !cubes[id] : getBlockDef(id).shape !== 'cube') continue;
+
+        if (!occlusion[i + 1]) east[x * size + y] |= 1 << z;
+        if (!occlusion[i - 1]) west[x * size + y] |= 1 << z;
+        if (!occlusion[i + strideY]) top[y * size + z] |= 1 << x;
+        if (!occlusion[i - strideY]) bottom[y * size + z] |= 1 << x;
+        if (!occlusion[i + strideZ]) south[z * size + y] |= 1 << x;
+        if (!occlusion[i - strideZ]) north[z * size + y] |= 1 << x;
+      }
+    }
+  }
+}
 
 export function buildOpaquePass(builder: MeshBuilder, sub: SubChunk): void {
+  collectVisibleFaces();
   const axisStride = [1, PAD_SLICE, PAD_DIM] as const;
   const sMeta = sub.meta;
 
@@ -33,6 +67,7 @@ export function buildOpaquePass(builder: MeshBuilder, sub: SubChunk): void {
 
   for (let f = 0; f < 6; f++) {
     const face = FACES[f];
+    const rows = faceRows[f];
     const dAxis = face.dAxis;
     const uAxis = face.uAxis;
     const vAxis = face.vAxis;
@@ -46,55 +81,27 @@ export function buildOpaquePass(builder: MeshBuilder, sub: SubChunk): void {
       const dBase = basePadOrigin + d * dStride;
       loc[dAxis] = d;
       let anyVisible = false;
+      scratchMaskA.fill(0);
 
       for (let v = 0; v < SUBCHUNK_SIZE; v++) {
         const vBase = dBase + v * vStride;
         loc[vAxis] = v;
         const rowOff = v << 4;
-        for (let u = 0; u < SUBCHUNK_SIZE; u++) {
+        let visible = rows[d * SUBCHUNK_SIZE + v];
+        while (visible) {
+          // Visit set bits from low to high, preserving face and vertex order.
+          const u = 31 - Math.clz32(visible & -visible);
+          visible &= visible - 1;
           const cellIdx = vBase + u * uStride;
           const blockId = scratchBlocks18[cellIdx];
-
-          if (blockId === 0) {
-            scratchMaskA[rowOff | u] = 0;
-            continue;
-          }
 
           let tex: number;
           let emit: number;
           let uvRot = 0;
-          if (blockId < LUT_SIZE) {
-            if (lutOpaqueCube[blockId] === 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            const frontIdx = cellIdx + frontOffset;
-            if (fastIsOpaque(scratchBlocks18[frontIdx]) !== 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            if (lutDynamicOpaque[blockId] !== 0) {
-              loc[uAxis] = u;
-              const meta = sMeta[subIndex(loc[0], loc[1], loc[2])];
-              const resolved = resolveDirectionalOpaqueFace(blockId, meta, f);
-              tex = resolved.tex;
-              emit = resolved.emit;
-              uvRot = resolved.uvRot;
-            } else {
-              tex = lutFaceTex[blockId * 6 + f];
-              emit = lutEmit[blockId];
-            }
+          if (blockId < LUT_SIZE && !lutDynamicOpaque[blockId]) {
+            tex = lutFaceTex[blockId * 6 + f];
+            emit = lutEmit[blockId];
           } else {
-            const def = getBlockDef(blockId);
-            if (!def.opaque || def.shape !== 'cube') {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            const frontIdx = cellIdx + frontOffset;
-            if (fastIsOpaque(scratchBlocks18[frontIdx]) !== 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
             loc[uAxis] = u;
             const meta = sMeta[subIndex(loc[0], loc[1], loc[2])];
             const resolved = resolveDirectionalOpaqueFace(blockId, meta, f);
