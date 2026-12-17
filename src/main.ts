@@ -25,7 +25,12 @@ async function bootstrap(): Promise<void> {
   });
 
   window.__webcraft = game;
-  await game.init();
+  try {
+    await game.init();
+  } catch (error) {
+    game.dispose();
+    throw error;
+  }
 }
 
 bootstrap().catch((err) => {
@@ -48,9 +53,11 @@ bootstrap().catch((err) => {
   panel.innerHTML = `
     <div style="max-width:480px;padding:24px;border-radius:10px;border:1px solid #b87333;background:rgba(28,25,22,0.95);">
       <h2 style="margin:0 0 10px;color:#df9a57;">WebCraft 初始化失败</h2>
-      <p style="margin:0 0 12px;color:#b5aa9d;font-size:14px;">无法启动 WebGPU / WebGL2 渲染器，请确认浏览器支持硬件加速。</p>
-      <pre style="margin:0;padding:10px;border-radius:6px;background:#110f0d;color:#f2ece1;font-size:12px;overflow:auto;">${String(err instanceof Error ? err.message : err)}</pre>
+      <pre style="margin:0 0 12px;padding:10px;border-radius:6px;background:#110f0d;color:#f2ece1;font-size:12px;overflow:auto;"></pre>
+      <button type="button" class="wc-btn wc-btn-primary">重新载入</button>
     </div>
   `;
+  panel.querySelector('pre')!.textContent = String(err instanceof Error ? err.message : err);
+  panel.querySelector('button')!.onclick = () => location.reload();
   root.appendChild(panel);
 });

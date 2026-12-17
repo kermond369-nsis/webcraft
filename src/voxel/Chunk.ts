@@ -24,6 +24,214 @@ const SERIALIZE_MAGIC_1 = 0x43; // 'C'
 const SERIALIZE_MAGIC_2 = 0x4b; // 'K'
 const SERIALIZE_VERSION = 1;
 
+/** Why a raw chunk payload was rejected before it could change a Chunk. */
+export type ChunkFormatErrorReason =
+  | 'invalid-header'
+  | 'unsupported-version'
+  | 'truncated'
+  | 'invalid-section'
+  | 'invalid-block-entity'
+  | 'trailing-bytes';
+
+/** Thrown when serialized chunk bytes are not a complete, valid WCK v1 payload. */
+export class ChunkFormatError extends Error {
+  public readonly reason: ChunkFormatErrorReason;
+
+  constructor(reason: ChunkFormatErrorReason, message: string) {
+    super(message);
+    this.name = 'ChunkFormatError';
+    this.reason = reason;
+  }
+}
+
+interface ParsedChunkRaw {
+  sections: Array<SubChunk | null>;
+}
+
+function requireChunkBytes(
+  offset: number,
+  count: number,
+  byteLength: number,
+  label: string,
+): number {
+  if (count < 0 || offset < 0 || offset + count > byteLength) {
+    throw new ChunkFormatError('truncated', `Truncated WebCraft chunk binary for chunk ${label}`);
+  }
+  return offset + count;
+}
+
+function validateBlockEntityEntries(
+  value: unknown,
+  label: string,
+): Array<[number, BlockEntityData]> {
+  if (!Array.isArray(value)) {
+    throw new ChunkFormatError(
+      'invalid-block-entity',
+      `Invalid block entity table for chunk ${label}`,
+    );
+  }
+  const seen = new Set<number>();
+  const entries: Array<[number, BlockEntityData]> = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      throw new ChunkFormatError(
+        'invalid-block-entity',
+        `Invalid block entity entry for chunk ${label}`,
+      );
+    }
+    const [index, entity] = entry as [unknown, unknown];
+    if (
+      typeof index !== 'number' ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= SUBCHUNK_VOLUME ||
+      seen.has(index)
+    ) {
+      throw new ChunkFormatError(
+        'invalid-block-entity',
+        `Invalid or duplicate block entity index for chunk ${label}`,
+      );
+    }
+    if (
+      entity === null ||
+      typeof entity !== 'object' ||
+      Array.isArray(entity) ||
+      typeof (entity as { type?: unknown }).type !== 'string' ||
+      (entity as { type: string }).type.length === 0 ||
+      (entity as { data?: unknown }).data === null ||
+      typeof (entity as { data?: unknown }).data !== 'object' ||
+      Array.isArray((entity as { data?: unknown }).data)
+    ) {
+      throw new ChunkFormatError(
+        'invalid-block-entity',
+        `Invalid block entity payload for chunk ${label}`,
+      );
+    }
+    seen.add(index);
+    entries.push([index, entity as BlockEntityData]);
+  }
+  return entries;
+}
+
+function parseChunkRaw(raw: Uint8Array, label: string): ParsedChunkRaw {
+  if (!(raw instanceof Uint8Array)) {
+    throw new ChunkFormatError('invalid-header', `Chunk ${label} payload is not a Uint8Array`);
+  }
+  const byteLength = raw.byteLength;
+  if (
+    byteLength < 4 ||
+    raw[0] !== SERIALIZE_MAGIC_0 ||
+    raw[1] !== SERIALIZE_MAGIC_1 ||
+    raw[2] !== SERIALIZE_MAGIC_2
+  ) {
+    throw new ChunkFormatError(
+      'invalid-header',
+      `Invalid WebCraft chunk binary header for chunk ${label}`,
+    );
+  }
+  const version = raw[3];
+  if (version !== SERIALIZE_VERSION) {
+    throw new ChunkFormatError(
+      'unsupported-version',
+      `Unsupported WebCraft chunk binary version: ${version}`,
+    );
+  }
+  requireChunkBytes(4, 1, byteLength, label);
+  const subMask = raw[4];
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const sections = new Array<SubChunk | null>(SUBCHUNK_COUNT).fill(null);
+  let offset = 5;
+
+  for (let sy = 0; sy < SUBCHUNK_COUNT; sy++) {
+    if ((subMask & (1 << sy)) === 0) continue;
+
+    requireChunkBytes(offset, 1, byteLength, label);
+    const flags = raw[offset++];
+    if ((flags & ~0x03) !== 0) {
+      throw new ChunkFormatError(
+        'invalid-section',
+        `Unknown chunk section flags 0x${flags.toString(16)} for chunk ${label}`,
+      );
+    }
+    const hasPower = (flags & 1) !== 0;
+    const hasBlockEntities = (flags & 2) !== 0;
+
+    const blocksOffset = offset;
+    offset = requireChunkBytes(offset, SUBCHUNK_VOLUME * 2, byteLength, label);
+    const metaOffset = offset;
+    offset = requireChunkBytes(offset, SUBCHUNK_VOLUME, byteLength, label);
+    let powerOffset = -1;
+    if (hasPower) {
+      powerOffset = offset;
+      offset = requireChunkBytes(offset, SUBCHUNK_VOLUME, byteLength, label);
+    }
+
+    let entries: Array<[number, BlockEntityData]> = [];
+    if (hasBlockEntities) {
+      requireChunkBytes(offset, 4, byteLength, label);
+      const byteLen = view.getUint32(offset, true);
+      offset += 4;
+      if (byteLen > byteLength - offset) {
+        throw new ChunkFormatError(
+          'truncated',
+          `Truncated block entity table for chunk ${label}`,
+        );
+      }
+      let parsed: unknown;
+      try {
+        const jsonStr = decoder.decode(raw.subarray(offset, offset + byteLen));
+        parsed = JSON.parse(jsonStr);
+      } catch {
+        throw new ChunkFormatError(
+          'invalid-block-entity',
+          `Malformed block entity JSON for chunk ${label}`,
+        );
+      }
+      entries = validateBlockEntityEntries(parsed, label);
+      offset += byteLen;
+    } else if (offset > byteLength) {
+      throw new ChunkFormatError('truncated', `Truncated WebCraft chunk binary for chunk ${label}`);
+    }
+
+    const sub = new SubChunk(sy, false);
+    const blocks = sub.blocks;
+    let nonEmpty = 0;
+    for (let i = 0; i < SUBCHUNK_VOLUME; i++) {
+      const id = view.getUint16(blocksOffset + i * 2, true);
+      blocks[i] = id;
+      if (id !== BlockId.AIR) nonEmpty++;
+    }
+    sub.nonEmptyCount = nonEmpty;
+    sub.meta.set(raw.subarray(metaOffset, metaOffset + SUBCHUNK_VOLUME));
+    if (hasPower) {
+      sub.ensurePower().set(raw.subarray(powerOffset, powerOffset + SUBCHUNK_VOLUME));
+    }
+    for (const [idx, data] of entries) {
+      sub.blockEntities.set(idx, data);
+    }
+    sub.dirtyMesh = true;
+    sections[sy] = sub;
+  }
+
+  if (offset !== byteLength) {
+    throw new ChunkFormatError(
+      'trailing-bytes',
+      `Unexpected trailing bytes in WebCraft chunk binary for chunk ${label}`,
+    );
+  }
+  return { sections };
+}
+
+/**
+ * Validates a WCK v1 payload without mutating a Chunk.
+ * Throws `ChunkFormatError` when the header, version, section sizes, optional
+ * power buffer, block entity table, or trailing length are invalid.
+ */
+export function validateChunkRaw(raw: Uint8Array): void {
+  parseChunkRaw(raw, 'payload');
+}
+
 /**
  * Computes flat index inside a 16×16×16 SubChunk in Y-Z-X order:
  *   index = (ly << 8) | (lz << 4) | lx
@@ -501,69 +709,14 @@ export class Chunk {
   /**
    * Restores SubChunk voxel arrays, optional Redstone power, and blockEntities
    * from a binary buffer created by `serializeRaw()`.
+   *
+   * The entire payload is validated into fresh sections before any field on this
+   * Chunk is replaced, so a rejected payload leaves the existing chunk intact.
    */
   public deserializeRaw(raw: Uint8Array): void {
-    if (
-      raw.byteLength < 5 ||
-      raw[0] !== SERIALIZE_MAGIC_0 ||
-      raw[1] !== SERIALIZE_MAGIC_1 ||
-      raw[2] !== SERIALIZE_MAGIC_2
-    ) {
-      throw new Error(`Invalid WebCraft chunk binary header for chunk ${this.key}`);
-    }
-    const version = raw[3];
-    if (version !== SERIALIZE_VERSION) {
-      throw new Error(`Unsupported WebCraft chunk binary version: ${version}`);
-    }
-
-    const decoder = new TextDecoder();
-    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-    const subMask = raw[4];
-    let offset = 5;
-
+    const { sections } = parseChunkRaw(raw, this.key);
     for (let sy = 0; sy < SUBCHUNK_COUNT; sy++) {
-      if ((subMask & (1 << sy)) === 0) {
-        this.subChunks[sy] = null;
-        continue;
-      }
-
-      const flags = raw[offset++];
-      const hasPower = (flags & 1) !== 0;
-      const hasBlockEntities = (flags & 2) !== 0;
-
-      const sub = new SubChunk(sy, false);
-      const blocks = sub.blocks;
-      let nonEmpty = 0;
-      for (let i = 0; i < SUBCHUNK_VOLUME; i++) {
-        const id = view.getUint16(offset, true);
-        blocks[i] = id;
-        if (id !== BlockId.AIR) nonEmpty++;
-        offset += 2;
-      }
-      sub.nonEmptyCount = nonEmpty;
-
-      sub.meta.set(raw.subarray(offset, offset + SUBCHUNK_VOLUME));
-      offset += SUBCHUNK_VOLUME;
-
-      if (hasPower) {
-        const power = sub.ensurePower();
-        power.set(raw.subarray(offset, offset + SUBCHUNK_VOLUME));
-        offset += SUBCHUNK_VOLUME;
-      }
-
-      if (hasBlockEntities) {
-        const byteLen = view.getUint32(offset, true);
-        offset += 4;
-        const jsonStr = decoder.decode(raw.subarray(offset, offset + byteLen));
-        offset += byteLen;
-        const entries = JSON.parse(jsonStr) as Array<[number, BlockEntityData]>;
-        for (const [idx, data] of entries) {
-          sub.blockEntities.set(idx, data);
-        }
-      }
-
-      sub.dirtyMesh = true;
-      this.subChunks[sy] = sub;
+      this.subChunks[sy] = sections[sy];
     }
 
     this.generated = true;

@@ -777,11 +777,12 @@ export class Game {
     try {
       await this.saveManager.init();
       this.saveAvailable = true;
-      savedMeta = await this.saveManager.loadWorldMeta(this.worldId);
     } catch (err) {
       this.saveAvailable = false;
       console.warn('[WebCraft] IndexedDB unavailable, running in volatile memory mode:', err);
     }
+    // Once the database opens, an unreadable record must never create a replacement world.
+    if (this.saveAvailable) savedMeta = await this.saveManager.loadWorldMeta(this.worldId);
 
     // 2. Restore saved world metadata or initialize a fresh world
     let initialPos: Vec3;
@@ -1325,7 +1326,8 @@ export class Game {
     this.lastDayFactor = initAtm.dayFactor;
 
     // 7. Pre-load 3×3 chunks around spawn before first frame and scan saved Hoppers & Workstations
-    this.fluidSystem.reset(this.worldTick);
+    this.fluidSystem.restoreTimers(this.worldTick, savedMeta?.fluidTimers);
+    this.copperSystem.restoreTimers(this.worldTick, savedMeta?.energizedRods);
     await this.chunkManager.ensureSpawnChunksLoaded(initialPos[0], initialPos[2], 1);
     this.syncLoadedChunksWithSystems();
 
@@ -2679,6 +2681,7 @@ export class Game {
       const chunk = loaded[i];
       if (!this.scannedChunkKeys.has(chunk.key)) {
         this.scannedChunkKeys.add(chunk.key);
+        this.copperSystem.scanChunk(chunk);
         this.redstoneEngine.scanChunk(chunk);
         this.fluidSystem.scanChunk(chunk);
       }
@@ -3095,6 +3098,8 @@ export class Game {
       renderDistance: this.renderDistance,
       worldTime: this.worldTime,
       worldTick: this.worldTick,
+      energizedRods: this.copperSystem.serializeTimers(),
+      fluidTimers: this.fluidSystem.serializeTimers(),
       gameTick: this.tickScheduler.getCurrentTick(),
       hotbarIndex: this.inventory.selectedHotbarIndex,
       inventory: this.inventory.serialize(),
@@ -3120,6 +3125,7 @@ export class Game {
     if (!chunk.dirtySave || !this.saveAvailable || this.resettingWorld) return;
     void this.saveManager.saveChunkData(this.worldId, chunk).catch((err) => {
       console.warn(`[WebCraft] Failed to save unloaded chunk ${chunk.key}:`, err);
+      if (!this.disposed) this.hud.showToast('区块保存失败，将在下次保存时重试', 'info', 3000);
     });
   }
 

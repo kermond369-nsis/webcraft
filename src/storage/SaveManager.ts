@@ -5,12 +5,13 @@ import type {
   SavedItemEntity,
   SavedPlayerVitals,
   SavedStatusEffect,
+  ScheduledTickData,
   Vec3,
   WorldSaveMeta,
 } from '../core/types';
 import { isValidStatusEffectId } from '../player/StatusEffects';
 import { BlockId, getMaxStackSize } from '../voxel/BlockRegistry';
-import { Chunk } from '../voxel/Chunk';
+import { Chunk, ChunkFormatError, validateChunkRaw } from '../voxel/Chunk';
 
 export const DB_NAME = 'webcraft_db';
 export const DB_VERSION = 1;
@@ -23,6 +24,30 @@ const MAX_SAVED_DROPPED_ITEMS = 512;
 
 export type ChunkCompressionEncoding = 'gzip' | 'raw';
 
+export type SaveManagerErrorCode =
+  | 'not-available'
+  | 'open-failed'
+  | 'permission-denied'
+  | 'read-failed'
+  | 'write-failed'
+  | 'delete-failed'
+  | 'corrupt-world'
+  | 'corrupt-chunk'
+  | 'unsupported-chunk-version';
+
+/** Typed persistence failure so callers can distinguish missing data from denied or corrupt data. */
+export class SaveManagerError extends Error {
+  public readonly code: SaveManagerErrorCode;
+  public readonly cause?: unknown;
+
+  constructor(code: SaveManagerErrorCode, message: string, cause?: unknown) {
+    super(message);
+    this.name = 'SaveManagerError';
+    this.code = code;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
 interface StoredChunkRecord {
   key: string;
   worldId: string;
@@ -31,6 +56,188 @@ interface StoredChunkRecord {
   encoding: ChunkCompressionEncoding;
   payload: Uint8Array;
   updatedAt: number;
+}
+
+interface PendingChunkEntry {
+  record: StoredChunkRecord;
+  failed: boolean;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Recursively copies save data so later caller edits cannot alter queued snapshots. */
+function clonePlainValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => clonePlainValue(item)) as T;
+  }
+  if (value instanceof Uint8Array) {
+    return value.slice() as T;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.slice(0) as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    Object.defineProperty(out, key, {
+      value: clonePlainValue((value as Record<string, unknown>)[key]),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
+function errorName(error: unknown): string {
+  if (error !== null && typeof error === 'object' && 'name' in error) {
+    return String((error as { name?: unknown }).name ?? '');
+  }
+  return '';
+}
+
+function normalizeSaveError(
+  error: unknown,
+  fallback: SaveManagerErrorCode,
+  message: string,
+): SaveManagerError {
+  if (error instanceof SaveManagerError) return error;
+  const name = errorName(error);
+  const code: SaveManagerErrorCode =
+    name === 'NotAllowedError' || name === 'SecurityError' ? 'permission-denied' : fallback;
+  const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
+  return new SaveManagerError(code, `${message}${detail}`, error);
+}
+
+function wrapChunkFormatError(error: unknown, context: string): SaveManagerError {
+  if (error instanceof SaveManagerError) return error;
+  if (error instanceof ChunkFormatError) {
+    const code: SaveManagerErrorCode =
+      error.reason === 'unsupported-version' ? 'unsupported-chunk-version' : 'corrupt-chunk';
+    return new SaveManagerError(code, `${context}: ${error.message}`, error);
+  }
+  return new SaveManagerError('corrupt-chunk', context, error);
+}
+
+function corruptWorld(message: string): SaveManagerError {
+  return new SaveManagerError('corrupt-world', `Corrupt saved world metadata: ${message}`);
+}
+
+function validateScheduledTicks(raw: unknown): void {
+  if (!Array.isArray(raw)) throw corruptWorld('scheduledTicks must be an array');
+  for (let i = 0; i < raw.length; i++) {
+    const tick = raw[i];
+    if (!isPlainRecord(tick)) throw corruptWorld(`scheduledTicks[${i}] must be an object`);
+    for (const field of ['x', 'y', 'z', 'targetTick', 'priority', 'seqId', 'blockId'] as const) {
+      if (typeof tick[field] !== 'number' || !Number.isFinite(tick[field])) {
+        throw corruptWorld(`scheduledTicks[${i}].${field} must be finite`);
+      }
+    }
+    if (tick.payload !== undefined && !isPlainRecord(tick.payload)) {
+      throw corruptWorld(`scheduledTicks[${i}].payload must be an object`);
+    }
+  }
+}
+
+/**
+ * Rejects records that cannot represent a saved world without risking a silent
+ * overwrite. Optional legacy and future fields (for example `worldTick`) pass through.
+ */
+function validateStoredWorld(value: unknown, expectedId: string): asserts value is WorldSaveMeta {
+  if (!isPlainRecord(value)) throw corruptWorld('record must be an object');
+  if (typeof value.id !== 'string' || value.id.length === 0) {
+    throw corruptWorld('id must be a non-empty string');
+  }
+  if (value.id !== expectedId) throw corruptWorld('record id does not match the request');
+  if (typeof value.seed !== 'number' || !Number.isFinite(value.seed)) {
+    throw corruptWorld('seed must be finite');
+  }
+  if (value.name !== undefined && typeof value.name !== 'string') {
+    throw corruptWorld('name must be a string');
+  }
+  if (value.gameMode !== undefined && typeof value.gameMode !== 'string') {
+    throw corruptWorld('gameMode must be a string');
+  }
+  if (value.wearingSnowBoots !== undefined && typeof value.wearingSnowBoots !== 'boolean') {
+    throw corruptWorld('wearingSnowBoots must be a boolean');
+  }
+  for (const field of [
+    'createdAt',
+    'updatedAt',
+    'playerYaw',
+    'playerPitch',
+    'renderDistance',
+    'worldTime',
+    'hotbarIndex',
+  ] as const) {
+    if (value[field] !== undefined && (typeof value[field] !== 'number' || !Number.isFinite(value[field]))) {
+      throw corruptWorld(`${field} must be finite`);
+    }
+  }
+  if (value.playerPos !== undefined && !isFiniteVec3(value.playerPos)) {
+    throw corruptWorld('playerPos must be a finite vector');
+  }
+  if (value.inventory !== undefined && !Array.isArray(value.inventory)) {
+    throw corruptWorld('inventory must be an array');
+  }
+  if (value.armor !== undefined && !Array.isArray(value.armor)) {
+    throw corruptWorld('armor must be an array');
+  }
+  if (value.scheduledTicks !== undefined) {
+    validateScheduledTicks(value.scheduledTicks);
+  }
+  for (const field of ['statusEffects', 'droppedItems', 'entities'] as const) {
+    if (value[field] !== undefined && !Array.isArray(value[field])) {
+      throw corruptWorld(`${field} must be an array`);
+    }
+  }
+  if (value.vitals !== undefined && !isPlainRecord(value.vitals)) {
+    throw corruptWorld('vitals must be an object');
+  }
+  if (value.respawnPos !== undefined) {
+    const raw = value.respawnPos;
+    const valid =
+      isFiniteVec3(raw) ||
+      (isPlainRecord(raw) && isFiniteVec3((raw as { pos?: unknown }).pos));
+    if (!valid) throw corruptWorld('respawnPos must contain a finite position');
+  }
+}
+
+/**
+ * Validates a stored chunk record and returns its still-encoded payload.
+ * The record is never deleted or rewritten here, so a rejected read preserves the original.
+ */
+function decodeStoredChunkRecord(
+  value: unknown,
+  expected: { key: string; worldId: string; cx: number; cz: number },
+): { encoding: ChunkCompressionEncoding; payload: Uint8Array } {
+  const fail = (message: string): never => {
+    throw new SaveManagerError('corrupt-chunk', `Corrupt saved chunk ${expected.key}: ${message}`);
+  };
+  if (!isPlainRecord(value)) return fail('record must be an object');
+  if (value.key !== expected.key || value.worldId !== expected.worldId) {
+    return fail('record key or worldId does not match the request');
+  }
+  if (value.cx !== expected.cx || value.cz !== expected.cz) {
+    return fail('record coordinates do not match the request');
+  }
+  const encoding = value.encoding === undefined ? 'gzip' : value.encoding;
+  if (encoding !== 'gzip' && encoding !== 'raw') {
+    return fail(`unsupported encoding ${String(encoding)}`);
+  }
+  const rawPayload = value.payload;
+  let payload: Uint8Array;
+  if (rawPayload instanceof Uint8Array) {
+    payload = rawPayload;
+  } else if (rawPayload instanceof ArrayBuffer) {
+    payload = new Uint8Array(rawPayload);
+  } else {
+    return fail('payload must be binary');
+  }
+  if (payload.byteLength === 0) return fail('payload is empty');
+  return { encoding, payload };
 }
 
 function isFiniteVec3(v: unknown): v is Vec3 {
@@ -232,15 +439,18 @@ export function sanitizeWorldSaveMeta(meta: WorldSaveMeta): WorldSaveMeta {
   const respawnPos = sanitizeRespawnPos(meta.respawnPos);
   const entities = sanitizeEntities(meta.entities);
 
-  const scheduledTicks = Array.isArray(meta.scheduledTicks)
-    ? meta.scheduledTicks.map((tick) => ({
-        ...tick,
-        payload: tick.payload ? { ...tick.payload } : undefined,
-      }))
+  const scheduledTicks: ScheduledTickData[] = Array.isArray(meta.scheduledTicks)
+    ? meta.scheduledTicks
+        .filter((tick): tick is ScheduledTickData => isPlainRecord(tick))
+        .map((tick) => clonePlainValue(tick))
     : [];
 
+  const gameTick = Number.isSafeInteger(meta.gameTick) && meta.gameTick >= 0 ? meta.gameTick : 0;
   const sanitized: WorldSaveMeta = {
-    ...meta,
+    ...clonePlainValue(meta),
+    gameTick,
+    worldTick: meta.worldTick !== undefined && Number.isSafeInteger(meta.worldTick) && meta.worldTick >= 0
+      ? meta.worldTick : gameTick,
     playerPos: isFiniteVec3(meta.playerPos) ? cloneVec3(meta.playerPos) : [0, 20, 0],
     inventory,
     scheduledTicks,
@@ -321,17 +531,24 @@ export async function decompressBytes(
   if (encoding === 'raw') {
     return payload.slice();
   }
+  if (encoding !== 'gzip') {
+    throw new SaveManagerError('corrupt-chunk', `Unsupported saved chunk encoding: ${String(encoding)}`);
+  }
   if (typeof DecompressionStream === 'undefined' || typeof Response === 'undefined') {
     throw new Error('DecompressionStream("gzip") is unavailable in this environment.');
   }
 
-  const copy = payload.slice();
-  const stream = new Response(copy).body?.pipeThrough(new DecompressionStream('gzip'));
-  if (!stream) {
-    throw new Error('Failed to create gzip decompression stream.');
+  try {
+    const copy = payload.slice();
+    const stream = new Response(copy).body?.pipeThrough(new DecompressionStream('gzip'));
+    if (!stream) {
+      throw new Error('Failed to create gzip decompression stream.');
+    }
+    const decompressedBuf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(decompressedBuf);
+  } catch (err) {
+    throw new SaveManagerError('corrupt-chunk', 'Failed to decompress saved chunk payload', err);
   }
-  const decompressedBuf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(decompressedBuf);
 }
 
 function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -362,7 +579,7 @@ export class SaveManager {
   private db: IDBDatabase | null = null;
   private initPromise: Promise<void> | null = null;
   private writeTail: Promise<void> = Promise.resolve();
-  private readonly pendingChunks = new Map<string, StoredChunkRecord>();
+  private readonly pendingChunks = new Map<string, PendingChunkEntry>();
 
   public isInitialized(): boolean {
     return this.db !== null;
@@ -373,11 +590,20 @@ export class SaveManager {
     if (this.initPromise !== null) return this.initPromise;
 
     if (typeof indexedDB === 'undefined') {
-      throw new Error('IndexedDB is not available in this browser environment.');
+      throw new SaveManagerError(
+        'not-available',
+        'IndexedDB is not available in this browser environment.',
+      );
     }
 
-    this.initPromise = new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const opening = new Promise<void>((resolve, reject) => {
+      let request: IDBOpenDBRequest;
+      try {
+        request = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (err) {
+        reject(normalizeSaveError(err, 'open-failed', 'Failed to open webcraft_db'));
+        return;
+      }
 
       request.onupgradeneeded = () => {
         const db = request.result;
@@ -391,22 +617,33 @@ export class SaveManager {
       };
 
       request.onsuccess = () => {
-        this.db = request.result;
-        this.db.onversionchange = () => {
-          this.db?.close();
-          this.db = null;
+        const opened = request.result;
+        this.db = opened;
+        this.initPromise = null;
+        opened.onversionchange = () => {
+          opened.close();
+          if (this.db === opened) this.db = null;
+          this.initPromise = null;
+        };
+        opened.onclose = () => {
+          if (this.db === opened) this.db = null;
           this.initPromise = null;
         };
         resolve();
       };
 
       request.onerror = () => {
-        this.initPromise = null;
-        reject(request.error ?? new Error('Failed to open webcraft_db'));
+        reject(
+          normalizeSaveError(request.error, 'open-failed', 'Failed to open webcraft_db'),
+        );
       };
     });
+    this.initPromise = opening;
+    opening.catch(() => {
+      if (this.initPromise === opening) this.initPromise = null;
+    });
 
-    return this.initPromise;
+    return opening;
   }
 
   private async ensureDb(): Promise<IDBDatabase> {
@@ -414,7 +651,7 @@ export class SaveManager {
       await this.init();
     }
     if (!this.db) {
-      throw new Error('SaveManager database is not open.');
+      throw new SaveManagerError('open-failed', 'SaveManager database is not open.');
     }
     return this.db;
   }
@@ -427,13 +664,26 @@ export class SaveManager {
   }
 
   public async loadWorldMeta(worldId: string): Promise<WorldSaveMeta | null> {
-    const db = await this.ensureDb();
-    const tx = db.transaction(WORLDS_STORE, 'readonly');
-    const store = tx.objectStore(WORLDS_STORE);
-    const result = await requestToPromise<WorldSaveMeta | undefined>(store.get(worldId));
-    if (!result) return null;
-
-    return sanitizeWorldSaveMeta(result);
+    let result: unknown;
+    try {
+      const db = await this.ensureDb();
+      const tx = db.transaction(WORLDS_STORE, 'readonly');
+      const store = tx.objectStore(WORLDS_STORE);
+      result = await requestToPromise<unknown>(store.get(worldId));
+    } catch (err) {
+      throw normalizeSaveError(err, 'read-failed', 'Failed to read saved world metadata');
+    }
+    if (result === undefined) return null;
+    validateStoredWorld(result, worldId);
+    try {
+      return sanitizeWorldSaveMeta(result);
+    } catch (err) {
+      throw new SaveManagerError(
+        'corrupt-world',
+        'Corrupt saved world metadata: sanitization failed',
+        err,
+      );
+    }
   }
 
   public async saveWorldMeta(meta: WorldSaveMeta): Promise<void> {
@@ -441,14 +691,31 @@ export class SaveManager {
   }
 
   public async listWorlds(): Promise<WorldSaveMeta[]> {
-    const db = await this.ensureDb();
-    const tx = db.transaction(WORLDS_STORE, 'readonly');
-    const worlds = await requestToPromise<WorldSaveMeta[]>(
-      tx.objectStore(WORLDS_STORE).getAll(),
-    );
-    return worlds
-      .map((w) => sanitizeWorldSaveMeta(w))
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    let worlds: unknown;
+    try {
+      const db = await this.ensureDb();
+      const tx = db.transaction(WORLDS_STORE, 'readonly');
+      worlds = await requestToPromise<unknown[]>(tx.objectStore(WORLDS_STORE).getAll());
+    } catch (err) {
+      throw normalizeSaveError(err, 'read-failed', 'Failed to list saved worlds');
+    }
+    if (!Array.isArray(worlds)) {
+      throw new SaveManagerError('corrupt-world', 'Corrupt saved world list');
+    }
+    const valid: WorldSaveMeta[] = [];
+    for (const world of worlds) {
+      if (!isPlainRecord(world) || typeof world.id !== 'string') {
+        console.warn('[SaveManager] Skipping corrupt world record without a valid id.');
+        continue;
+      }
+      try {
+        validateStoredWorld(world, world.id);
+        valid.push(sanitizeWorldSaveMeta(world));
+      } catch (err) {
+        console.warn(`[SaveManager] Skipping corrupt world record ${world.id}:`, err);
+      }
+    }
+    return valid.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
   /**
@@ -463,20 +730,31 @@ export class SaveManager {
     const key = formatSavedChunkKey(worldId, cx, cz);
     // The worker takes ownership of the returned buffer. Keep the queued snapshot intact.
     const pending = this.pendingChunks.get(key);
-    if (pending) return pending.payload.slice();
+    if (pending) return pending.record.payload.slice();
 
-    const db = await this.ensureDb();
-    const tx = db.transaction(CHUNKS_STORE, 'readonly');
-    const record = await requestToPromise<StoredChunkRecord | undefined>(
-      tx.objectStore(CHUNKS_STORE).get(key),
-    );
-    if (!record || !record.payload) return null;
+    let record: unknown;
+    try {
+      const db = await this.ensureDb();
+      const tx = db.transaction(CHUNKS_STORE, 'readonly');
+      record = await requestToPromise<unknown>(tx.objectStore(CHUNKS_STORE).get(key));
+    } catch (err) {
+      throw normalizeSaveError(err, 'read-failed', `Failed to read saved chunk ${key}`);
+    }
+    if (record === undefined) return null;
 
-    const bytes =
-      record.payload instanceof Uint8Array
-        ? record.payload
-        : new Uint8Array(record.payload as ArrayBuffer);
-    return decompressBytes(bytes, record.encoding ?? 'gzip');
+    const decoded = decodeStoredChunkRecord(record, { key, worldId, cx, cz });
+    let bytes: Uint8Array;
+    try {
+      bytes = await decompressBytes(decoded.payload, decoded.encoding);
+    } catch (err) {
+      throw normalizeSaveError(err, 'corrupt-chunk', `Failed to read saved chunk ${key}`);
+    }
+    try {
+      validateChunkRaw(bytes);
+    } catch (err) {
+      throw wrapChunkFormatError(err, `Corrupt saved chunk ${key}`);
+    }
+    return bytes;
   }
 
   /**
@@ -485,7 +763,11 @@ export class SaveManager {
   public async loadChunk(worldId: string, cx: number, cz: number): Promise<Chunk | null> {
     const raw = await this.loadChunkData(worldId, cx, cz);
     if (!raw) return null;
-    return Chunk.fromRaw(cx, cz, raw);
+    try {
+      return Chunk.fromRaw(cx, cz, raw);
+    } catch (err) {
+      throw wrapChunkFormatError(err, `Corrupt saved chunk ${worldId}:${cx}:${cz}`);
+    }
   }
 
   /**
@@ -517,7 +799,19 @@ export class SaveManager {
     cz: number,
     raw: Uint8Array,
   ): Promise<void> {
-    await this.writeSnapshot(worldId, [{ cx, cz, raw: raw.slice() }]);
+    if (!(raw instanceof Uint8Array)) {
+      throw new SaveManagerError('corrupt-chunk', 'Chunk payload must be a Uint8Array');
+    }
+    const snapshot = raw.slice();
+    try {
+      validateChunkRaw(snapshot);
+    } catch (err) {
+      throw wrapChunkFormatError(
+        err,
+        `Refusing to persist invalid chunk payload for ${formatSavedChunkKey(worldId, cx, cz)}`,
+      );
+    }
+    await this.writeSnapshot(worldId, [{ cx, cz, raw: snapshot }]);
   }
 
   /**
@@ -555,53 +849,90 @@ export class SaveManager {
     meta?: WorldSaveMeta,
   ): Promise<void> {
     const updatedAt = Date.now();
-    const world = meta && { ...sanitizeWorldSaveMeta(meta), updatedAt };
-    // Capture older candidates before staging this snapshot. Retry only failures
-    // still pending when this write reaches the front of the queue.
-    const retries = world ? this.pendingForWorld(worldId) : [];
-    const records: StoredChunkRecord[] = [];
+    const world: WorldSaveMeta | undefined = meta
+      ? { ...sanitizeWorldSaveMeta(meta), updatedAt }
+      : undefined;
+    // Capture older candidates synchronously, before this snapshot supersedes them.
+    // A full metadata save flushes all pending chunks for the world; chunk-only
+    // writes retry records whose last attempt failed.
+    const retryRecords = this.pendingForWorld(worldId).filter((record) => {
+      const pending = this.pendingChunks.get(record.key);
+      return pending !== undefined && pending.record === record && (world !== undefined || pending.failed);
+    });
+    const ownRecords: StoredChunkRecord[] = [];
     for (const { cx, cz, raw } of entries) {
       const key = formatSavedChunkKey(worldId, cx, cz);
       const record: StoredChunkRecord = {
-        key, worldId, cx, cz, encoding: 'raw', payload: raw, updatedAt,
+        key,
+        worldId,
+        cx,
+        cz,
+        encoding: 'raw',
+        payload: raw.slice(),
+        updatedAt,
       };
-      this.pendingChunks.set(key, record);
-      records.push(record);
+      this.pendingChunks.set(key, { record, failed: false });
+      ownRecords.push(record);
     }
+    const ownSet = new Set(ownRecords);
+    const stagedByKey = new Map<string, StoredChunkRecord>();
+    for (const record of retryRecords) stagedByKey.set(record.key, record);
+    for (const record of ownRecords) stagedByKey.set(record.key, record);
+    const staged = Array.from(stagedByKey.values());
 
     return this.queueWrite(async () => {
-      const db = await this.ensureDb();
-      for (const record of retries) {
-        if (this.pendingChunks.get(record.key) === record) records.push(record);
-      }
-      const compressed = await Promise.all(
-        records.map(async (record) => ({
-          ...record,
-          ...(await compressBytes(record.payload)),
-        })),
-      );
-      const stores = world ? [WORLDS_STORE, CHUNKS_STORE] : [CHUNKS_STORE];
-      const tx = db.transaction(stores, 'readwrite');
       try {
-        if (world) tx.objectStore(WORLDS_STORE).put(world);
-        const store = tx.objectStore(CHUNKS_STORE);
-        for (const record of compressed) store.put(record);
+        const db = await this.ensureDb();
+        // Stale retries may have been committed by a newer snapshot or cleared by a delete.
+        const liveRecords = staged.filter((record) => {
+          if (ownSet.has(record)) return true;
+          const current = this.pendingChunks.get(record.key);
+          return current !== undefined && current.record === record && current.failed;
+        });
+        const compressed = await Promise.all(
+          liveRecords.map(async (record) => ({
+            ...record,
+            ...(await compressBytes(record.payload)),
+          })),
+        );
+        const stores = world ? [WORLDS_STORE, CHUNKS_STORE] : [CHUNKS_STORE];
+        const tx = db.transaction(stores, 'readwrite');
+        try {
+          if (world) tx.objectStore(WORLDS_STORE).put(world);
+          const store = tx.objectStore(CHUNKS_STORE);
+          for (const record of compressed) store.put(record);
+        } catch (err) {
+          try {
+            tx.abort();
+          } catch {
+            // The transaction may already be inactive after a failed request.
+          }
+          throw err;
+        }
+        await transactionDone(tx);
+        this.clearPending(staged);
       } catch (err) {
-        tx.abort();
-        throw err;
+        for (const record of staged) {
+          const current = this.pendingChunks.get(record.key);
+          if (current !== undefined && current.record === record) {
+            current.failed = true;
+          }
+        }
+        throw normalizeSaveError(err, 'write-failed', 'Failed to persist world snapshot');
       }
-      await transactionDone(tx);
-      this.clearPending(records);
     });
   }
 
   private pendingForWorld(worldId: string): StoredChunkRecord[] {
-    return Array.from(this.pendingChunks.values()).filter((record) => record.worldId === worldId);
+    return Array.from(this.pendingChunks.values())
+      .filter((entry) => entry.record.worldId === worldId)
+      .map((entry) => entry.record);
   }
 
   private clearPending(records: StoredChunkRecord[]): void {
     for (const record of records) {
-      if (this.pendingChunks.get(record.key) === record) {
+      const current = this.pendingChunks.get(record.key);
+      if (current !== undefined && current.record === record) {
         this.pendingChunks.delete(record.key);
       }
     }
@@ -613,7 +944,11 @@ export class SaveManager {
   public deleteWorld(worldId: string): Promise<void> {
     const pending = this.pendingForWorld(worldId);
     return this.queueWrite(async () => {
-      await this.deleteWorldRecords(worldId);
+      try {
+        await this.deleteWorldRecords(worldId);
+      } catch (err) {
+        throw normalizeSaveError(err, 'delete-failed', `Failed to delete world ${worldId}`);
+      }
       this.clearPending(pending);
     });
   }

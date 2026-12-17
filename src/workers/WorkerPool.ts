@@ -24,6 +24,7 @@ export interface QueuedChunkJob {
   priority: number;
   rawChunkData?: Uint8Array;
   onComplete: (response: ChunkWorkerResponse) => void;
+  onCancel?: () => void;
 }
 
 interface WorkerSlot {
@@ -50,6 +51,7 @@ export class WorkerPool {
   private readonly slots: WorkerSlot[] = [];
   private readonly pending: QueuedChunkJob[] = [];
   private readonly pendingKeys = new Set<string>();
+  private readonly running = new Set<QueuedChunkJob>();
   private readonly useFallback: boolean;
 
   private nextJobId = 1;
@@ -75,7 +77,7 @@ export class WorkerPool {
           this.handleSlotResult(slot, ev.data);
         };
 
-        worker.onerror = (err: ErrorEvent) => {
+        worker.onerror = worker.onmessageerror = (err: Event) => {
           const job = slot.currentJob;
           if (job) {
             this.handleSlotResult(slot, {
@@ -84,7 +86,7 @@ export class WorkerPool {
               cz: job.cz,
               subChunks: [],
               meshes: [],
-              error: err.message || 'Chunk worker crashed',
+              error: ('message' in err && String(err.message)) || 'Chunk worker crashed',
             });
           } else {
             slot.busy = false;
@@ -117,6 +119,7 @@ export class WorkerPool {
     priority: number,
     onComplete: (response: ChunkWorkerResponse) => void,
     rawChunkData?: Uint8Array,
+    onCancel?: () => void,
   ): boolean {
     if (this.disposed) return false;
     const key = chunkKey(cx, cz);
@@ -131,6 +134,7 @@ export class WorkerPool {
       priority,
       rawChunkData,
       onComplete,
+      onCancel,
     };
 
     this.pendingKeys.add(key);
@@ -159,6 +163,7 @@ export class WorkerPool {
           else resolve(res);
         },
         rawChunkData,
+        () => reject(new Error(`Chunk build cancelled (${cx}, ${cz})`)),
       );
       if (!ok) {
         reject(new Error(`Unable to enqueue chunk (${cx}, ${cz})`));
@@ -185,7 +190,7 @@ export class WorkerPool {
     this.pendingKeys.delete(key);
     const idx = this.pending.findIndex((j) => j.key === key);
     if (idx !== -1) {
-      this.pending.splice(idx, 1);
+      this.pending.splice(idx, 1)[0].onCancel?.();
       return true;
     }
     return false;
@@ -193,6 +198,7 @@ export class WorkerPool {
 
   /** Discards all queued jobs that have not yet started (e.g., on world reset). */
   public clearPending(): void {
+    for (const job of this.pending) job.onCancel?.();
     this.pending.length = 0;
     this.pendingKeys.clear();
   }
@@ -202,6 +208,8 @@ export class WorkerPool {
     if (this.disposed) return;
     this.disposed = true;
     this.clearPending();
+    for (const job of this.running) job.onCancel?.();
+    this.running.clear();
     for (const slot of this.slots) {
       slot.worker.terminate();
       slot.busy = false;
@@ -223,6 +231,7 @@ export class WorkerPool {
     }
     const [job] = this.pending.splice(bestIdx, 1);
     this.pendingKeys.delete(job.key);
+    this.running.add(job);
     return job;
   }
 
@@ -256,6 +265,7 @@ export class WorkerPool {
             };
           }
           this.activeJobs = Math.max(0, this.activeJobs - 1);
+          this.running.delete(job);
           if (!this.disposed) {
             job.onComplete(response);
             this.pump();
@@ -293,19 +303,29 @@ export class WorkerPool {
         transfer.push(owned.buffer as ArrayBuffer);
       }
 
-      slot.worker.postMessage(req, transfer);
+      try {
+        slot.worker.postMessage(req, transfer);
+      } catch (error) {
+        this.handleSlotResult(slot, {
+          jobId: job.jobId, cx: job.cx, cz: job.cz,
+          meshes: [], subChunks: [], error: String(error),
+        });
+      }
     }
   }
 
   private handleSlotResult(slot: WorkerSlot, response: ChunkWorkerResponse): void {
     const job = slot.currentJob;
+    if (!job || job.jobId !== response.jobId || this.disposed) return;
+    this.running.delete(job);
     slot.currentJob = null;
     slot.busy = false;
     this.activeJobs = Math.max(0, this.activeJobs - 1);
 
-    if (!this.disposed && job) {
+    try {
       job.onComplete(response);
+    } finally {
+      this.pump();
     }
-    this.pump();
   }
 }

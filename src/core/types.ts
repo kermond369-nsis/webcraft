@@ -391,6 +391,8 @@ export interface WorldSaveMeta {
   worldTime: number;
   /** Monotonic 20 TPS simulation time. Older worlds start at their saved redstone tick. */
   worldTick?: number;
+  energizedRods?: Array<{ pos: Vec3; expireTick: number }>;
+  fluidTimers?: import('../systems/fluids/FluidContracts').SavedFluidTimers;
   /** Redstone scheduler time, in the same domain as scheduledTicks[].targetTick. */
   gameTick: number;
   hotbarIndex: number;

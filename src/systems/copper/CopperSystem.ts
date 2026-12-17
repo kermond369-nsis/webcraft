@@ -471,6 +471,51 @@ export class CopperSystem {
     return this.energizedRods.size;
   }
 
+  public serializeTimers(): EnergizedRodEntry[] {
+    return Array.from(this.energizedRods.values(), ({ pos, expireTick }) => ({
+      pos: [...pos], expireTick,
+    }));
+  }
+
+  public restoreTimers(worldTick: number, timers?: EnergizedRodEntry[]): void {
+    this.reset();
+    this.lastTick = worldTick;
+    if (!Array.isArray(timers)) return;
+    for (const entry of timers) {
+      if (!Array.isArray(entry?.pos) || entry.pos.length !== 3 ||
+          !entry.pos.every(Number.isSafeInteger) || !Number.isSafeInteger(entry.expireTick)) continue;
+      const [x, y, z] = entry.pos;
+      if (y < MIN_Y || y > MAX_Y) continue;
+      this.energizedRods.set(posKey(x, y, z), {
+        pos: [x, y, z],
+        expireTick: Math.min(entry.expireTick, worldTick + LIGHTNING_ROD_ENERGIZE_TICKS),
+      });
+    }
+  }
+
+  /** Reconcile persisted pulses before redstone sees the returning chunk. */
+  public scanChunk(chunk: Chunk): void {
+    for (const sub of chunk.subChunks) {
+      if (!sub?.nonEmptyCount) continue;
+      for (let i = sub.blocks.indexOf(BlockId.LIGHTNING_ROD); i >= 0;
+           i = sub.blocks.indexOf(BlockId.LIGHTNING_ROD, i + 1)) {
+        const x = chunk.cx * CHUNK_SIZE + (i & 15);
+        const y = MIN_Y + sub.sy * SUBCHUNK_SIZE + (i >> 8);
+        const z = chunk.cz * CHUNK_SIZE + ((i >> 4) & 15);
+        const key = posKey(x, y, z);
+        if (!(sub.meta[i] & LIGHTNING_ROD_ENERGIZED_BIT)) {
+          this.energizedRods.delete(key);
+        } else if (!this.energizedRods.has(key)) {
+          // Legacy chunks have a powered bit but no way to recover the start time.
+          this.energizedRods.set(key, {
+            pos: [x, y, z], expireTick: this.lastTick + LIGHTNING_ROD_ENERGIZE_TICKS,
+          });
+        }
+      }
+    }
+    this.tickEnergizedRods(this.lastTick);
+  }
+
   /** Clears any active energize timer if a struck Lightning Rod is broken mid-pulse. */
   public onBlockBroken(x: number, y: number, z: number): void {
     const bx = Math.floor(x);
@@ -514,9 +559,11 @@ export class CopperSystem {
     let deactivated = 0;
     for (const [key, entry] of this.energizedRods) {
       if (currentTick < entry.expireTick) continue;
-      this.energizedRods.delete(key);
-
       const [rx, ry, rz] = entry.pos;
+      if (this.world.isChunkLoaded?.(worldToChunkCoord(rx), worldToChunkCoord(rz)) === false) {
+        continue;
+      }
+      this.energizedRods.delete(key);
       const id = this.world.getBlock(rx, ry, rz);
       if (id === BlockId.LIGHTNING_ROD) {
         const meta = this.world.getMeta(rx, ry, rz);

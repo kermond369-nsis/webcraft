@@ -13,6 +13,7 @@ after(() => vite.close());
 const { ChunkManager } = await vite.ssrLoadModule('/src/voxel/ChunkManager.ts');
 const { CHUNK_SIZE, Chunk } = await vite.ssrLoadModule('/src/voxel/Chunk.ts');
 const { BlockId } = await vite.ssrLoadModule('/src/voxel/BlockRegistry.ts');
+const { WorkerPool } = await vite.ssrLoadModule('/src/workers/WorkerPool.ts');
 
 function createManager(t, options = {}) {
   const material = new MeshBasicMaterial();
@@ -101,4 +102,56 @@ test('shrinking view distance unloads distant edits at rest and retains the marg
   assert.equal(unloaded.length, 1);
   assert.ok(unloaded[0].dirtySave);
   assert.equal(unloaded[0].getBlock(1, 50, 1), BlockId.RED_BED);
+});
+
+test('an unreadable ordinary chunk never becomes procedural and spawn can retry', async (t) => {
+  const saved = new Chunk(0, 0);
+  saved.setBlock(4, 50, 4, BlockId.RED_BED);
+  let reads = 0;
+  const manager = createManager(t, {
+    loadSavedChunk: async () => {
+      if (++reads < 3) throw new Error('read denied');
+      return saved.serializeRaw();
+    },
+  });
+  manager.requestChunkLoad(0, 0, 1);
+  await setImmediate();
+  assert.equal(manager.isChunkLoaded(0, 0), false);
+  await assert.rejects(manager.ensureSpawnChunksLoaded(0, 0, 0), /0,0/);
+  assert.equal(manager.getStats().pendingChunks, 0);
+  await manager.ensureSpawnChunksLoaded(0, 0, 0);
+  assert.equal(manager.getBlock(4, 50, 4), BlockId.RED_BED);
+});
+
+test('empty or invalid WCK bytes fail the spawn instead of replacing the saved world', async (t) => {
+  for (const bytes of [new Uint8Array(), new Uint8Array([1, 2, 3])]) {
+    const manager = createManager(t, { loadSavedChunk: () => bytes });
+    await assert.rejects(manager.ensureSpawnChunksLoaded(0, 0, 0), /0,0/);
+    assert.equal(manager.loadedChunks, 0);
+    assert.equal(manager.getStats().pendingChunks, 0);
+  }
+});
+
+test('cancelling queued work and disposing an active build settle both promises', async () => {
+  const pool = new WorkerPool(1);
+  const active = pool.buildChunk(0, 0, 117);
+  const queued = pool.buildChunk(1, 0, 117);
+  assert.equal(pool.cancelPending('1,0'), true);
+  pool.dispose();
+  await Promise.all([assert.rejects(active, /cancelled/), assert.rejects(queued, /cancelled/)]);
+});
+
+test('a delayed read is ignored after leaving and returning within one world', async (t) => {
+  let release;
+  const manager = createManager(t, { loadSavedChunk: () => new Promise(r => { release = r; }) });
+  const oldSpawn = manager.ensureSpawnChunksLoaded(0, 0, 0);
+  const oldRejected = assert.rejects(oldSpawn, /0,0/);
+  manager.setLoadSavedChunkHook(() => null);
+  await manager.ensureSpawnChunksLoaded(640, 0, 0);
+  await oldRejected;
+  await manager.ensureSpawnChunksLoaded(0, 0, 0);
+  const replacement = manager.getChunk(0, 0);
+  release(new Chunk(0, 0).serializeRaw());
+  await setImmediate();
+  assert.equal(manager.getChunk(0, 0), replacement);
 });
