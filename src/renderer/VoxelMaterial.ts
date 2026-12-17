@@ -34,12 +34,10 @@ export interface VoxelMaterialSet {
  *
  * Expected BufferGeometry attributes produced by `GreedyMesher`:
  * - `position`  (vec3): vertex position
- * - `normal`    (vec3): face normal
+ * - `normal`    (normalized Int8 vec4): face normal in xyz, w = 0
  * - `uv`        (vec2): tiled coordinates `0..W, 0..H` for greedy-merged quads
- * - `aTexLayer` (float): `TextureId` array layer index
- * - `aLight`    (vec2): `[skyLight / 15, blockLight / 15]` in `0..1`
- * - `aAo`       (float): per-vertex ambient occlusion multiplier `~0.35..1.0`
- * - `aColor`    (vec3): per-vertex RGB tint multiplier, default `[1, 1, 1]`
+ * - `aSurface`  (normalized Uint8 vec4): layer ID, sky, block light, AO
+ * - `aColor`    (normalized Uint8 vec4): RGB * 100, w = 0
  */
 export class VoxelMaterials implements VoxelMaterialSet {
   readonly opaqueMaterial: THREE.MeshBasicNodeMaterial;
@@ -83,25 +81,23 @@ export class VoxelMaterials implements VoxelMaterialSet {
     textureArray: THREE.DataArrayTexture,
     pass: 'opaque' | 'custom' | 'translucent',
   ): THREE.MeshBasicNodeMaterial {
-    // Vertex attributes supplied by GreedyMesher
-    const aTexLayer = attribute('aTexLayer', 'float');
-    const aLight = attribute('aLight', 'vec2');
-    const aAo = attribute('aAo', 'float');
-    const aColor = attribute('aColor', 'vec3');
+    // Compact normalized vertex attributes supplied by GreedyMesher
+    const aSurface = attribute('aSurface', 'vec4');
+    const aColor = attribute('aColor', 'vec4');
 
-    // Round interpolated float layer index before casting to int so boundary
-    // interpolation error (e.g. 13.99999) never truncates to layer 13.
-    const layerIdx = round(aTexLayer).toInt();
+    // The layer byte is normalized by the GPU; restore the integer TextureId.
+    const layerIdx = round(aSurface.x.mul(255.0)).toInt();
+    const colorRgb = aColor.xyz.mul(2.55);
 
     // Hardware 2D texture array lookup with RepeatWrapping -> zero bleed on greedy UVs > 1.0!
     const texSample = texture(textureArray, uv()).depth(layerIdx);
 
     // Apply per-vertex RGB tint (default 1,1,1; redstone dust shifts crimson -> vermilion-amber)
-    const tintedAlbedo = texSample.rgb.mul(aColor);
+    const tintedAlbedo = texSample.rgb.mul(colorRgb);
 
     // Perceptual gamma-shaped light curves so deep caves stay moody while torches pop
-    const skyRaw = clamp(aLight.x, 0.0, 1.0);
-    const blockRaw = clamp(aLight.y, 0.0, 1.0);
+    const skyRaw = clamp(aSurface.y, 0.0, 1.0);
+    const blockRaw = clamp(aSurface.z, 0.0, 1.0);
     const skyIntensity = pow(skyRaw, 1.35);
     const blockIntensity = pow(blockRaw, 1.25);
 
@@ -143,12 +139,12 @@ export class VoxelMaterials implements VoxelMaterialSet {
 
     // Detect energized Redstone dust / glowing crystal tint (high red chroma, strictly 0 for [1,1,1]
     // and unpowered dark crimson [0.35, 0.04, 0.04]) so active traces pop vibrantly even in dark caves!
-    const redChroma = max(aColor.r.sub(max(aColor.g, aColor.b)), float(0.0));
+    const redChroma = max(colorRgb.r.sub(max(colorRgb.g, colorRgb.b)), float(0.0));
     const dustGlow = smoothstep(float(0.36), float(0.78), redChroma);
     const emitterBoost = smoothstep(float(0.78), float(1.0), blockRaw);
 
     // Per-vertex voxel AO, softened near intense block-light emitters & energized redstone traces
-    const clampedAo = clamp(aAo, 0.3, 1.0);
+    const clampedAo = clamp(aSurface.w, 0.3, 1.0);
     const effectiveAo = mix(clampedAo, float(1.0), max(blockIntensity.mul(0.45), dustGlow.mul(0.75)));
 
     let litRgb = tintedAlbedo.mul(combinedLight).mul(faceShade).mul(effectiveAo);

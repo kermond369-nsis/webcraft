@@ -41,804 +41,88 @@
  *
  * Vertex attribute contract (matching `src/renderer/VoxelMaterial.ts`):
  * - `positions`: Float32Array (3 floats/vert: x, y, z)
- * - `normals`:   Float32Array (3 floats/vert: nx, ny, nz)
  * - `uvs`:       Float32Array (2 floats/vert: u in 0..W, v in 0..H; v=0 bottom, v=H top)
- * - `texLayers`: Float32Array (1 float/vert: TextureId -> attribute `aTexLayer`)
- * - `lights`:    Float32Array (2 floats/vert: [sky/15, block/15] -> attribute `aLight`)
- * - `aos`:       Float32Array (1 float/vert: 0.42..1.0 -> attribute `aAo`)
- * - `colors`:    Float32Array (3 floats/vert: RGB tint [1,1,1] default -> attribute `aColor`)
- * - `indices`:   Uint32Array  (CCW outward-facing triangles)
+ * - `normals`:   Int8Array (4 components, normalized `normal`: xyz * 127, w = 0)
+ * - `surface`:   Uint8Array (4 components, normalized `aSurface`: layer, sky, block, ao)
+ * - `colors`:    Uint8Array (4 components, normalized `aColor`: RGB * 100, w = 0)
+ * - `indices`:   Uint16Array when max index < 65535, otherwise Uint32Array
  */
 
 import type { MeshBufferData, SubChunkMeshPayload } from '../core/types';
 import {
-  BLOCK_DEFS,
   BlockDef,
   BlockId,
   getBlockDef,
   getBlockFaceTexture,
   getBlockLightEmission,
-  isOpaque,
   TextureId,
 } from './BlockRegistry';
-import {
-  Chunk,
-  CHUNK_SIZE,
-  MAX_Y,
-  MIN_Y,
-  SubChunk,
-  SUBCHUNK_COUNT,
-  SUBCHUNK_SIZE,
-  subIndex,
-} from './Chunk';
+import { Chunk, SUBCHUNK_COUNT } from './Chunk';
 import { registerExtraBlockShapes } from './ExtraBlockShapes';
+import {
+  AO_CURVE,
+  FACES,
+  MeshBuilder,
+  createEmptyMeshBufferData,
+  type FaceConfig,
+} from './mesh/MeshBuffer';
+import type {
+  CustomBlockContext,
+  CustomShapeBuilder,
+  DirectionalOpaqueFaceResolver,
+  DirectionalOpaqueFaceResult,
+  TranslucentBlockBuilder,
+  TranslucentBlockContext,
+  WorldMeshAccessor,
+} from './mesh/MeshContracts';
+import {
+  FACE_TO_DIR6,
+  OPPOSITE_DIR,
+  fastIsOpaque,
+  getCustomBlockBuilder,
+  getCustomShapeBuilder,
+  getTranslucentBlockBuilder,
+  LUT_SIZE,
+  registerCustomBlockBuilder,
+  registerCustomShape,
+  registerDirectionalOpaqueBlock,
+  registerTranslucentBlock,
+  resetBlockLuts,
+  ensureBlockLuts as ensureRegistryLuts,
+} from './mesh/MeshRegistry';
+import { fillNeighborhoodCache } from './mesh/Neighborhood';
+import { buildOpaquePass } from './mesh/OpaqueMesher';
+import { buildCustomPass } from './mesh/CustomMesher';
+import { buildTranslucentPass } from './mesh/TranslucentMesher';
 
-/** Ambient Occlusion brightness curve mapped from discrete occlusion level 0..3. */
-export const AO_CURVE: readonly [number, number, number, number] = [0.42, 0.65, 0.84, 1.0];
-
-/**
- * 6-direction index convention shared across WebCraft:
- * `0=North(-Z), 1=East(+X), 2=South(+Z), 3=West(-X), 4=Up(+Y), 5=Down(-Y)`.
- */
-export const OPPOSITE_DIR = [2, 3, 0, 1, 5, 4] as const;
-
-/** Maps our `FACES[f]` index (`0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z`) to 6-dir code `0..5`. */
-export const FACE_TO_DIR6 = [1, 3, 4, 5, 2, 0] as const;
-
-/**
- * World neighborhood accessor used when sampling the 1-voxel outer skirt around
- * a SubChunk (crossing both horizontal chunk borders and vertical SubChunk borders).
- */
-export interface WorldMeshAccessor {
-  getBlock(wx: number, wy: number, wz: number): number;
-  getMeta(wx: number, wy: number, wz: number): number;
-  /** Returns packed byte `(skyLight << 4) | blockLight`. */
-  getLightByte(wx: number, wy: number, wz: number): number;
-}
-
-/**
- * Growable typed-array geometry builder for a single render pass.
- * Produces tightly-sliced Transferable typed arrays (including RGB `colors`) on `build()`.
- */
-export class MeshBuilder {
-  private pos: Float32Array;
-  private norm: Float32Array;
-  private uv: Float32Array;
-  private tex: Float32Array;
-  private light: Float32Array;
-  private ao: Float32Array;
-  private col: Float32Array;
-  private idx: Uint32Array;
-
-  private vertCount = 0;
-  private vertCap: number;
-  private idxCount = 0;
-  private idxCap: number;
-
-  constructor(initialQuads = 128) {
-    this.vertCap = initialQuads * 4;
-    this.idxCap = initialQuads * 6;
-    this.pos = new Float32Array(this.vertCap * 3);
-    this.norm = new Float32Array(this.vertCap * 3);
-    this.uv = new Float32Array(this.vertCap * 2);
-    this.tex = new Float32Array(this.vertCap);
-    this.light = new Float32Array(this.vertCap * 2);
-    this.ao = new Float32Array(this.vertCap);
-    this.col = new Float32Array(this.vertCap * 3);
-    this.idx = new Uint32Array(this.idxCap);
-  }
-
-  public get vertexCount(): number {
-    return this.vertCount;
-  }
-
-  private ensureVerts(extra: number): void {
-    const needed = this.vertCount + extra;
-    if (needed <= this.vertCap) return;
-    let nextCap = this.vertCap * 2;
-    while (nextCap < needed) nextCap *= 2;
-
-    const nextPos = new Float32Array(nextCap * 3);
-    nextPos.set(this.pos.subarray(0, this.vertCount * 3));
-    this.pos = nextPos;
-
-    const nextNorm = new Float32Array(nextCap * 3);
-    nextNorm.set(this.norm.subarray(0, this.vertCount * 3));
-    this.norm = nextNorm;
-
-    const nextUv = new Float32Array(nextCap * 2);
-    nextUv.set(this.uv.subarray(0, this.vertCount * 2));
-    this.uv = nextUv;
-
-    const nextTex = new Float32Array(nextCap);
-    nextTex.set(this.tex.subarray(0, this.vertCount));
-    this.tex = nextTex;
-
-    const nextLight = new Float32Array(nextCap * 2);
-    nextLight.set(this.light.subarray(0, this.vertCount * 2));
-    this.light = nextLight;
-
-    const nextAo = new Float32Array(nextCap);
-    nextAo.set(this.ao.subarray(0, this.vertCount));
-    this.ao = nextAo;
-
-    const nextCol = new Float32Array(nextCap * 3);
-    nextCol.set(this.col.subarray(0, this.vertCount * 3));
-    this.col = nextCol;
-
-    this.vertCap = nextCap;
-  }
-
-  private ensureIndices(extra: number): void {
-    const needed = this.idxCount + extra;
-    if (needed <= this.idxCap) return;
-    let nextCap = this.idxCap * 2;
-    while (nextCap < needed) nextCap *= 2;
-
-    const nextIdx = new Uint32Array(nextCap);
-    nextIdx.set(this.idx.subarray(0, this.idxCount));
-    this.idx = nextIdx;
-    this.idxCap = nextCap;
-  }
-
-  /** Appends a single vertex (with optional RGB tint defaulting to white `[1,1,1]`) and returns its index. */
-  public pushVertex(
-    x: number,
-    y: number,
-    z: number,
-    nx: number,
-    ny: number,
-    nz: number,
-    u: number,
-    v: number,
-    texLayer: number,
-    skyNorm: number,
-    blockNorm: number,
-    aoVal: number,
-    r = 1,
-    g = 1,
-    b = 1,
-  ): number {
-    this.ensureVerts(1);
-    const vi = this.vertCount++;
-    const p3 = vi * 3;
-    const p2 = vi * 2;
-
-    this.pos[p3] = x;
-    this.pos[p3 + 1] = y;
-    this.pos[p3 + 2] = z;
-
-    this.norm[p3] = nx;
-    this.norm[p3 + 1] = ny;
-    this.norm[p3 + 2] = nz;
-
-    this.uv[p2] = u;
-    this.uv[p2 + 1] = v;
-
-    this.tex[vi] = texLayer;
-
-    this.light[p2] = skyNorm;
-    this.light[p2 + 1] = blockNorm;
-
-    this.ao[vi] = aoVal;
-
-    this.col[p3] = r;
-    this.col[p3 + 1] = g;
-    this.col[p3 + 2] = b;
-
-    return vi;
-  }
-
-  /**
-   * Emits a CCW quad using the last 4 pushed vertices (`base..base+3`).
-   * Pass `flipDiag = true` to split along diagonal (1-3) instead of (0-2) for AO consistency.
-   */
-  public pushQuadIndices(base: number, flipDiag: boolean): void {
-    this.ensureIndices(6);
-    const i = this.idxCount;
-    if (flipDiag) {
-      this.idx[i] = base + 1;
-      this.idx[i + 1] = base + 2;
-      this.idx[i + 2] = base + 3;
-      this.idx[i + 3] = base + 1;
-      this.idx[i + 4] = base + 3;
-      this.idx[i + 5] = base;
-    } else {
-      this.idx[i] = base;
-      this.idx[i + 1] = base + 1;
-      this.idx[i + 2] = base + 2;
-      this.idx[i + 3] = base;
-      this.idx[i + 4] = base + 2;
-      this.idx[i + 5] = base + 3;
-    }
-    this.idxCount = i + 6;
-  }
-
-  /** Emits a single CCW triangle from vertex indices `(i0, i1, i2)`. */
-  public pushTriIndices(i0: number, i1: number, i2: number): void {
-    this.ensureIndices(3);
-    const i = this.idxCount;
-    this.idx[i] = i0;
-    this.idx[i + 1] = i1;
-    this.idx[i + 2] = i2;
-    this.idxCount = i + 3;
-  }
-
-  /**
-   * Emits an axis-aligned box `[x0..x1] × [y0..y1] × [z0..z1]` with explicit per-face
-   * textures (`texPX, texNX, texPY, texNY, texPZ, texNZ`), UV window, optional shear
-   * tilt (preserving exact +1 Jacobian determinant / CCW winding), and RGB color tint.
-   */
-  public emitBoxFaces(
-    x0: number,
-    y0: number,
-    z0: number,
-    x1: number,
-    y1: number,
-    z1: number,
-    texPX: number,
-    texNX: number,
-    texPY: number,
-    texNY: number,
-    texPZ: number,
-    texNZ: number,
-    skyNorm: number,
-    blockNorm: number,
-    aoVal: number,
-    u0 = 0,
-    v0 = 0,
-    u1 = 1,
-    v1 = 1,
-    tiltX = 0,
-    tiltZ = 0,
-    pivotY = y0,
-    r = 1,
-    g = 1,
-    bCol = 1,
-    shearYByX = 0,
-    pivotX = x0,
-    shearYByZ = 0,
-    pivotZ = z0,
-    topUvRot = -1,
-    skipFaceMask = 0,
-  ): void {
-    const px = (x: number, y: number): number => x + (y - pivotY) * tiltX;
-    const py = (x: number, y: number, z: number): number =>
-      y + (x - pivotX) * shearYByX + (z - pivotZ) * shearYByZ;
-    const pz = (z: number, y: number): number => z + (y - pivotY) * tiltZ;
-
-    // +X face (CCW viewed from +X)
-    if ((skipFaceMask & 1) === 0) {
-      const b = this.pushVertex(px(x1, y0), py(x1, y0, z0), pz(z0, y0), 1, 0, 0, u1, v0, texPX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z0), pz(z0, y1), 1, 0, 0, u1, v1, texPX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z1), pz(z1, y1), 1, 0, 0, u0, v1, texPX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y0), py(x1, y0, z1), pz(z1, y0), 1, 0, 0, u0, v0, texPX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-
-    // -X face (CCW viewed from -X)
-    if ((skipFaceMask & 2) === 0) {
-      const b = this.pushVertex(px(x0, y0), py(x0, y0, z0), pz(z0, y0), -1, 0, 0, u0, v0, texNX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y0), py(x0, y0, z1), pz(z1, y0), -1, 0, 0, u1, v0, texNX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y1), py(x0, y1, z1), pz(z1, y1), -1, 0, 0, u1, v1, texNX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y1), py(x0, y1, z0), pz(z0, y1), -1, 0, 0, u0, v1, texNX, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-
-    // Top/bottom corner UVs for NW=(x0,z0), SW=(x0,z1), SE=(x1,z1), NE=(x1,z0).
-    // When topUvRot is 0..3 (N/E/S/W), UV v=v1 points along that cardinal facing direction.
-    let nwU = u0, nwV = v0;
-    let swU = u0, swV = v1;
-    let seU = u1, seV = v1;
-    let neU = u1, neV = v0;
-    if (topUvRot === 0) {
-      // North (-Z): v=v1 at z0
-      nwU = u0; nwV = v1; swU = u0; swV = v0; seU = u1; seV = v0; neU = u1; neV = v1;
-    } else if (topUvRot === 1) {
-      // East (+X): v=v1 at x1
-      nwU = u0; nwV = v0; swU = u1; swV = v0; seU = u1; seV = v1; neU = u0; neV = v1;
-    } else if (topUvRot === 2) {
-      // South (+Z): v=v1 at z1
-      nwU = u1; nwV = v0; swU = u1; swV = v1; seU = u0; seV = v1; neU = u0; neV = v0;
-    } else if (topUvRot === 3) {
-      // West (-X): v=v1 at x0
-      nwU = u1; nwV = v1; swU = u0; swV = v1; seU = u0; seV = v0; neU = u1; neV = v0;
-    }
-
-    // +Y face (CCW viewed from +Y: NW -> SW -> SE -> NE)
-    if ((skipFaceMask & 4) === 0) {
-      const b = this.pushVertex(px(x0, y1), py(x0, y1, z0), pz(z0, y1), 0, 1, 0, nwU, nwV, texPY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y1), py(x0, y1, z1), pz(z1, y1), 0, 1, 0, swU, swV, texPY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z1), pz(z1, y1), 0, 1, 0, seU, seV, texPY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z0), pz(z0, y1), 0, 1, 0, neU, neV, texPY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-
-    // -Y face (CCW viewed from -Y: NW -> NE -> SE -> SW)
-    if ((skipFaceMask & 8) === 0) {
-      const b = this.pushVertex(px(x0, y0), py(x0, y0, z0), pz(z0, y0), 0, -1, 0, nwU, nwV, texNY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y0), py(x1, y0, z0), pz(z0, y0), 0, -1, 0, neU, neV, texNY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y0), py(x1, y0, z1), pz(z1, y0), 0, -1, 0, seU, seV, texNY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y0), py(x0, y0, z1), pz(z1, y0), 0, -1, 0, swU, swV, texNY, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-
-    // +Z face (CCW viewed from +Z)
-    if ((skipFaceMask & 16) === 0) {
-      const b = this.pushVertex(px(x0, y0), py(x0, y0, z1), pz(z1, y0), 0, 0, 1, u0, v0, texPZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y0), py(x1, y0, z1), pz(z1, y0), 0, 0, 1, u1, v0, texPZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z1), pz(z1, y1), 0, 0, 1, u1, v1, texPZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y1), py(x0, y1, z1), pz(z1, y1), 0, 0, 1, u0, v1, texPZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-
-    // -Z face (CCW viewed from -Z)
-    if ((skipFaceMask & 32) === 0) {
-      const b = this.pushVertex(px(x0, y0), py(x0, y0, z0), pz(z0, y0), 0, 0, -1, u1, v0, texNZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x0, y1), py(x0, y1, z0), pz(z0, y1), 0, 0, -1, u1, v1, texNZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y1), py(x1, y1, z0), pz(z0, y1), 0, 0, -1, u0, v1, texNZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushVertex(px(x1, y0), py(x1, y0, z0), pz(z0, y0), 0, 0, -1, u0, v0, texNZ, skyNorm, blockNorm, aoVal, r, g, bCol);
-      this.pushQuadIndices(b, false);
-    }
-  }
-
-  /**
-   * Convenience helper emitting a complete axis-aligned box `[x0..x1] × [y0..y1] × [z0..z1]`
-   * with top/bottom/side textures and uniform lighting/AO/color.
-   */
-  public emitBox(
-    x0: number,
-    y0: number,
-    z0: number,
-    x1: number,
-    y1: number,
-    z1: number,
-    texTop: number,
-    texBottom: number,
-    texSide: number,
-    skyNorm: number,
-    blockNorm: number,
-    aoVal: number,
-    u0 = 0,
-    v0 = 0,
-    u1 = 1,
-    v1 = 1,
-    tiltX = 0,
-    tiltZ = 0,
-    pivotY = y0,
-    r = 1,
-    g = 1,
-    b = 1,
-    topUvRot = -1,
-    skipFaceMask = 0,
-  ): void {
-    this.emitBoxFaces(
-      x0, y0, z0, x1, y1, z1,
-      texSide, texSide, texTop, texBottom, texSide, texSide,
-      skyNorm, blockNorm, aoVal,
-      u0, v0, u1, v1,
-      tiltX, tiltZ, pivotY,
-      r, g, b,
-      0, x0, 0, z0,
-      topUvRot,
-      skipFaceMask,
-    );
-  }
-
-  /** Returns tightly-packed Transferable typed arrays for this render pass. */
-  public build(): MeshBufferData {
-    if (this.vertCount === 0 || this.idxCount === 0) {
-      return createEmptyMeshBufferData();
-    }
-    return {
-      positions: this.pos.slice(0, this.vertCount * 3),
-      normals: this.norm.slice(0, this.vertCount * 3),
-      uvs: this.uv.slice(0, this.vertCount * 2),
-      texLayers: this.tex.slice(0, this.vertCount),
-      lights: this.light.slice(0, this.vertCount * 2),
-      aos: this.ao.slice(0, this.vertCount),
-      colors: this.col.slice(0, this.vertCount * 3),
-      indices: this.idx.slice(0, this.idxCount),
-    };
-  }
-}
-
-/** Creates an empty zero-length MeshBufferData. */
-export function createEmptyMeshBufferData(): MeshBufferData {
-  return {
-    positions: new Float32Array(0),
-    normals: new Float32Array(0),
-    uvs: new Float32Array(0),
-    texLayers: new Float32Array(0),
-    lights: new Float32Array(0),
-    aos: new Float32Array(0),
-    colors: new Float32Array(0),
-    indices: new Uint32Array(0),
-  };
-}
-
-/**
- * Face descriptor defining the slice axis (`dAxis`), normal direction (`dir`),
- * 2D plane sweep axes (`uAxis`, `vAxis`), winding flip, UV horizontal flip,
- * and BlockRegistry face name.
- */
-export interface FaceConfig {
-  readonly faceName: 'east' | 'west' | 'top' | 'bottom' | 'south' | 'north';
-  readonly dAxis: 0 | 1 | 2;
-  readonly uAxis: 0 | 1 | 2;
-  readonly vAxis: 0 | 1 | 2;
-  readonly dir: 1 | -1;
-  readonly nx: number;
-  readonly ny: number;
-  readonly nz: number;
-  /** True when (u × v) points opposite to outward normal -> emit (C00, C01, C11, C10). */
-  readonly flipWinding: boolean;
-  /** True when U should run right-to-left along +uAxis so texture reads left-to-right from outside. */
-  readonly flipU: boolean;
-}
-
-export const FACES: readonly FaceConfig[] = [
-  // +X (East): u=Z, v=Y; (0,0,1)x(0,1,0)=(-1,0,0) => flipWinding=true
-  { faceName: 'east',   dAxis: 0, uAxis: 2, vAxis: 1, dir:  1, nx:  1, ny:  0, nz:  0, flipWinding: true,  flipU: true  },
-  // -X (West): u=Z, v=Y; (0,0,1)x(0,1,0)=(-1,0,0) => flipWinding=false
-  { faceName: 'west',   dAxis: 0, uAxis: 2, vAxis: 1, dir: -1, nx: -1, ny:  0, nz:  0, flipWinding: false, flipU: false },
-  // +Y (Top):  u=X, v=Z; (1,0,0)x(0,0,1)=(0,-1,0) => flipWinding=true
-  { faceName: 'top',    dAxis: 1, uAxis: 0, vAxis: 2, dir:  1, nx:  0, ny:  1, nz:  0, flipWinding: true,  flipU: false },
-  // -Y (Bot):  u=X, v=Z; (1,0,0)x(0,0,1)=(0,-1,0) => flipWinding=false
-  { faceName: 'bottom', dAxis: 1, uAxis: 0, vAxis: 2, dir: -1, nx:  0, ny: -1, nz:  0, flipWinding: false, flipU: false },
-  // +Z (South): u=X, v=Y; (1,0,0)x(0,1,0)=(0,0,1) => flipWinding=false
-  { faceName: 'south',  dAxis: 2, uAxis: 0, vAxis: 1, dir:  1, nx:  0, ny:  0, nz:  1, flipWinding: false, flipU: false },
-  // -Z (North): u=X, v=Y; (1,0,0)x(0,1,0)=(0,0,1) => flipWinding=true
-  { faceName: 'north',  dAxis: 2, uAxis: 0, vAxis: 1, dir: -1, nx:  0, ny:  0, nz: -1, flipWinding: true,  flipU: true  },
-];
-
-// ---------------------------------------------------------------------------
-// Module-level L1-friendly scratch buffers (single-threaded per worker / main thread)
-// ---------------------------------------------------------------------------
-const PAD_DIM = SUBCHUNK_SIZE + 2; // 18
-const PAD_SLICE = PAD_DIM * PAD_DIM; // 324
-const PAD_VOL = PAD_DIM * PAD_DIM * PAD_DIM; // 5832
-
-const scratchBlocks18 = new Uint16Array(PAD_VOL);
-const scratchLight18 = new Uint8Array(PAD_VOL);
-/** Greedy slice mask A: bit 30 = occupied, bits 0..7 = texLayer, bits 8..15 = 4×2-bit AO levels. */
-const scratchMaskA = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
-/** Greedy slice mask B: 4 corners packed as 4×8-bit `(sky4 << 4) | block4`. */
-const scratchMaskB = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
-/** Water top-face greedy mask (packed light byte + 1, 0 = empty). */
-const scratchWaterMask = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);
-
-// Fast L1-cached block property LUTs indexed by BlockId (0..511), with safe fallback
-export const LUT_SIZE = 512;
-const lutOpaque = new Uint8Array(LUT_SIZE);
-const lutOpaqueCube = new Uint8Array(LUT_SIZE);
-const lutDynamicOpaque = new Uint8Array(LUT_SIZE);
-const lutEmit = new Uint8Array(LUT_SIZE);
-const lutFaceTex = new Uint16Array(LUT_SIZE * 6);
-let lutInitialized = false;
-
-/** Resolved texture layer, emission, and optional top-UV rotation for directional opaque cubes. */
-export interface DirectionalOpaqueFaceResult {
-  tex: number;
-  emit: number;
-  uvRot: number;
-}
-
-/** External plugin resolver for meta-driven opaque cube blocks (e.g., Furnace, Dispenser, Barrel, Pumpkin). */
-export type DirectionalOpaqueFaceResolver = (
-  blockId: number,
-  meta: number,
-  faceIdx: number,
-) => DirectionalOpaqueFaceResult | null;
-
-/** External plugin geometry builder for custom non-cube / cutout shapes (registered in Wave 2 ExtraBlockShapes). */
-export type CustomShapeBuilder = (
-  ctx: CustomBlockContext,
-  lx: number,
-  ly: number,
-  lz: number,
-  blockId: number,
-  meta: number,
-  def: BlockDef,
-) => void;
-
-/** Context passed into translucent block builders (Slime, Honey, Ice, Tinted Glass, Water). */
-export interface TranslucentBlockContext {
-  readonly builder: MeshBuilder;
-  readonly chunk: Chunk;
-  readonly sy: number;
-  readonly world: WorldMeshAccessor;
-  getLocalBlock(lx: number, ly: number, lz: number): number;
-  getLocalLightByte(lx: number, ly: number, lz: number): number;
-}
-
-/** External plugin builder for Pass 3 translucent blocks; returns true when handled. */
-export type TranslucentBlockBuilder = (
-  ctx: TranslucentBlockContext,
-  lx: number,
-  ly: number,
-  lz: number,
-  blockId: number,
-  meta: number,
-  def: BlockDef,
-) => boolean;
-
-const dynamicOpaqueResolvers = new Map<number, DirectionalOpaqueFaceResolver>();
-const customShapeBuilders = new Map<string, CustomShapeBuilder>();
-const customBlockBuilders = new Map<number, CustomShapeBuilder>();
-const translucentBlockBuilders = new Map<number, TranslucentBlockBuilder>();
-
-/** Registers a directional/stateful opaque cube face resolver (e.g., Furnace, Dispenser, Dropper, Barrel). */
-export function registerDirectionalOpaqueBlock(
-  blockId: number,
-  resolver: DirectionalOpaqueFaceResolver,
-): void {
-  dynamicOpaqueResolvers.set(blockId, resolver);
-  if (blockId >= 0 && blockId < LUT_SIZE) {
-    lutDynamicOpaque[blockId] = 1;
-  }
-}
-
-/** Registers a custom Pass 2 shape builder by `BlockShape` name (used by `ExtraBlockShapes.ts`). */
-export function registerCustomShape(shape: string, builder: CustomShapeBuilder): void {
-  customShapeBuilders.set(shape, builder);
-}
-
-/** Registers a custom Pass 2 block builder override for a specific `BlockId`. */
-export function registerCustomBlockBuilder(blockId: number, builder: CustomShapeBuilder): void {
-  customBlockBuilders.set(blockId, builder);
-}
-
-/** Registers a custom Pass 3 translucent block builder for a specific `BlockId` (e.g., Honey Block). */
-export function registerTranslucentBlock(blockId: number, builder: TranslucentBlockBuilder): void {
-  translucentBlockBuilders.set(blockId, builder);
-}
-
-/** Forces lazy LUT rebuild on next `meshSubChunk` call (if blocks are registered dynamically). */
-export function resetBlockLuts(): void {
-  lutInitialized = false;
-}
+export {
+  AO_CURVE,
+  FACES,
+  MeshBuilder,
+  createEmptyMeshBufferData,
+  FACE_TO_DIR6,
+  OPPOSITE_DIR,
+  fastIsOpaque,
+  LUT_SIZE,
+  registerCustomBlockBuilder,
+  registerCustomShape,
+  registerDirectionalOpaqueBlock,
+  registerTranslucentBlock,
+  resetBlockLuts,
+};
+export type { FaceConfig };
+export type {
+  CustomBlockContext,
+  CustomShapeBuilder,
+  DirectionalOpaqueFaceResolver,
+  DirectionalOpaqueFaceResult,
+  TranslucentBlockBuilder,
+  TranslucentBlockContext,
+  WorldMeshAccessor,
+} from './mesh/MeshContracts';
 
 function ensureBlockLuts(): void {
-  if (lutInitialized) return;
-  registerExtraBlockShapes();
-  for (const key of Object.keys(BLOCK_DEFS)) {
-    const id = Number(key);
-    if (id < 0 || id >= LUT_SIZE) continue;
-    const def = BLOCK_DEFS[id];
-    lutOpaque[id] = def.opaque ? 1 : 0;
-    lutOpaqueCube[id] = def.opaque && def.shape === 'cube' ? 1 : 0;
-    lutDynamicOpaque[id] =
-      id === BlockId.OBSERVER || id === BlockId.CHEST || dynamicOpaqueResolvers.has(id) ? 1 : 0;
-    lutEmit[id] = def.lightEmission & 0x0f;
-    for (let f = 0; f < 6; f++) {
-      lutFaceTex[id * 6 + f] = getBlockFaceTexture(def, FACES[f].faceName);
-    }
-  }
-  lutInitialized = true;
-}
-
-export function fastIsOpaque(id: number): number {
-  return id < LUT_SIZE ? lutOpaque[id] : isOpaque(id) ? 1 : 0;
-}
-
-/** Computes padded 18×18×18 index for local coords in [-1..16]. */
-function padIdx(lx: number, ly: number, lz: number): number {
-  return (ly + 1) * PAD_SLICE + (lz + 1) * PAD_DIM + (lx + 1);
-}
-
-/**
- * Resolves directional face texture (and optional self-emission for pulsing Observer back
- * or registered Wave 2 directional blocks) for meta-driven opaque cube blocks.
- */
-function resolveDirectionalOpaqueFace(
-  blockId: number,
-  meta: number,
-  faceIdx: number,
-): DirectionalOpaqueFaceResult {
-  const registered = dynamicOpaqueResolvers.get(blockId);
-  if (registered) {
-    const resolved = registered(blockId, meta, faceIdx);
-    if (resolved) return resolved;
-  }
-
-  const faceDir6 = FACE_TO_DIR6[faceIdx];
-
-  if (blockId === BlockId.OBSERVER) {
-    const frontDir = (meta & 7) <= 5 ? (meta & 7) : 0;
-    const backDir = OPPOSITE_DIR[frontDir];
-    const pulsing = (meta & 0x08) !== 0;
-    if (faceDir6 === frontDir) {
-      return { tex: TextureId.OBSERVER_FRONT, emit: 0, uvRot: 0 };
-    }
-    if (faceDir6 === backDir) {
-      return {
-        tex: pulsing ? TextureId.OBSERVER_BACK_ON : TextureId.OBSERVER_BACK_OFF,
-        emit: pulsing ? 12 : 0,
-        uvRot: 0,
-      };
-    }
-    // Top/bottom faces show directional chevron plate pointing toward frontDir (0..3)
-    if (frontDir < 4 && (faceDir6 === 4 || faceDir6 === 5)) {
-      return { tex: TextureId.OBSERVER_TOP, emit: 0, uvRot: 1 + frontDir };
-    }
-    return { tex: TextureId.OBSERVER_SIDE, emit: 0, uvRot: 0 };
-  }
-
-  if (blockId === BlockId.CHEST) {
-    const frontDir = meta & 3; // 0=N, 1=E, 2=S, 3=W
-    if (faceDir6 === 4 || faceDir6 === 5) {
-      return { tex: TextureId.CHEST_TOP, emit: 0, uvRot: 0 };
-    }
-    if (faceDir6 === frontDir) {
-      return { tex: TextureId.CHEST_FRONT, emit: 0, uvRot: 0 };
-    }
-    return { tex: TextureId.CHEST_SIDE, emit: 0, uvRot: 0 };
-  }
-
-  const def = getBlockDef(blockId);
-  return {
-    tex: getBlockFaceTexture(def, FACES[faceIdx].faceName),
-    emit: def.lightEmission,
-    uvRot: 0,
-  };
-}
-
-/**
- * Populates the 18×18×18 padded neighborhood cache for SubChunk `(cx, cz, sy)`.
- * Interior 16×16×16 voxels copy directly from `SubChunk` typed arrays; only the
- * 1-voxel outer skirt queries `chunk` / `world`.
- * Returns `true` if the SubChunk contains any non-opaque-cube block (custom or translucent).
- */
-function fillNeighborhoodCache(
-  chunk: Chunk,
-  sy: number,
-  world: WorldMeshAccessor,
-): boolean {
-  const sub = chunk.subChunks[sy];
-  const baseX = chunk.cx * CHUNK_SIZE;
-  const baseY = MIN_Y + sy * SUBCHUNK_SIZE;
-  const baseZ = chunk.cz * CHUNK_SIZE;
-
-  // Fast interior copy + scan for non-opaque-cube blocks (so underground chunks skip Pass 2 & 3)
-  let hasNonOpaqueCube = false;
-  if (sub !== null) {
-    const sBlocks = sub.blocks;
-    const sLight = sub.light;
-    for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
-      const dstYOff = (ly + 1) * PAD_SLICE;
-      const srcYOff = ly << 8;
-      for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-        const dstOff = dstYOff + (lz + 1) * PAD_DIM + 1;
-        const srcOff = srcYOff | (lz << 4);
-        scratchBlocks18.set(sBlocks.subarray(srcOff, srcOff + SUBCHUNK_SIZE), dstOff);
-        scratchLight18.set(sLight.subarray(srcOff, srcOff + SUBCHUNK_SIZE), dstOff);
-      }
-    }
-    for (let i = 0; i < 4096; i++) {
-      const b = sBlocks[i];
-      if (b !== 0 && (b >= LUT_SIZE || lutOpaqueCube[b] === 0)) {
-        hasNonOpaqueCube = true;
-        break;
-      }
-    }
-  } else {
-    scratchBlocks18.fill(0);
-    scratchLight18.fill(0xf0);
-  }
-
-  // Outer 1-voxel shell (6 faces + 12 edges + 8 corners)
-  const sampleBorder = (lx: number, ly: number, lz: number): void => {
-    const wy = baseY + ly;
-    const dst = padIdx(lx, ly, lz);
-    if (wy < MIN_Y) {
-      // Treat void below MIN_Y as AIR (light 0x00) so bottom (-Y) faces at Y=MIN_Y
-      // are emitted and greedily merged into a solid opaque floor, preventing cave X-ray!
-      scratchBlocks18[dst] = BlockId.AIR;
-      scratchLight18[dst] = 0x00;
-      return;
-    }
-    if (wy > MAX_Y) {
-      scratchBlocks18[dst] = BlockId.AIR;
-      scratchLight18[dst] = 0xf0;
-      return;
-    }
-    if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-      scratchBlocks18[dst] = chunk.getBlock(lx, wy, lz);
-      scratchLight18[dst] = chunk.getLightByte(lx, wy, lz);
-    } else {
-      const wx = baseX + lx;
-      const wz = baseZ + lz;
-      scratchBlocks18[dst] = world.getBlock(wx, wy, wz);
-      scratchLight18[dst] = world.getLightByte(wx, wy, wz);
-    }
-  };
-
-  // Bottom (ly = -1) and Top (ly = 16) full 18×18 slabs
-  for (let lz = -1; lz <= SUBCHUNK_SIZE; lz++) {
-    for (let lx = -1; lx <= SUBCHUNK_SIZE; lx++) {
-      sampleBorder(lx, -1, lz);
-      sampleBorder(lx, SUBCHUNK_SIZE, lz);
-    }
-  }
-
-  // Side walls (ly = 0..15)
-  for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
-    // North (lz = -1) and South (lz = 16) full 18-wide rows
-    for (let lx = -1; lx <= SUBCHUNK_SIZE; lx++) {
-      sampleBorder(lx, ly, -1);
-      sampleBorder(lx, ly, SUBCHUNK_SIZE);
-    }
-    // West (lx = -1) and East (lx = 16) interior 16 columns
-    for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-      sampleBorder(-1, ly, lz);
-      sampleBorder(SUBCHUNK_SIZE, ly, lz);
-    }
-  }
-
-  return hasNonOpaqueCube;
-}
-
-/**
- * Computes discrete 4-level AO (`0..3`) and averaged smooth light byte `(sky4 << 4 | blk4)`
- * for one vertex corner of an exposed voxel face.
- *
- * Samples the 3 tangent-plane neighbors in front of the face (`side1`, `side2`, `corner`)
- * plus the face-front voxel `front` itself:
- * - Standard Minecraft/0fps AO formula: `ao = (s1 && s2) ? 0 : 3 - (s1 + s2 + c)`.
- * - Smooth lighting averages all non-opaque samples (excluding `corner` if both `side1`
- *   and `side2` are opaque to prevent diagonal light leaking through solid corners).
- */
-function sampleCornerAoAndLight(
-  frontIdx: number,
-  uStep: number,
-  vStep: number,
-  selfEmission: number,
-): number {
-  const s1Idx = frontIdx + uStep;
-  const s2Idx = frontIdx + vStep;
-  const cIdx = frontIdx + uStep + vStep;
-
-  const s1Opaque = fastIsOpaque(scratchBlocks18[s1Idx]);
-  const s2Opaque = fastIsOpaque(scratchBlocks18[s2Idx]);
-  const cOpaque = fastIsOpaque(scratchBlocks18[cIdx]);
-
-  // Emissive blocks (e.g., Glow Lantern, Lit Redstone Lamp) stay full bright without dark corner AO
-  const aoLevel = selfEmission > 0 ? 3 : (s1Opaque && s2Opaque) ? 0 : 3 - (s1Opaque + s2Opaque + cOpaque);
-
-  // Smooth sky & block light average across open neighbors
-  const fLight = scratchLight18[frontIdx];
-  let skySum = (fLight >> 4) & 0x0f;
-  let blkSum = fLight & 0x0f;
-  let count = 1;
-
-  if (!s1Opaque) {
-    const l = scratchLight18[s1Idx];
-    skySum += (l >> 4) & 0x0f;
-    blkSum += l & 0x0f;
-    count++;
-  }
-  if (!s2Opaque) {
-    const l = scratchLight18[s2Idx];
-    skySum += (l >> 4) & 0x0f;
-    blkSum += l & 0x0f;
-    count++;
-  }
-  if (!(s1Opaque && s2Opaque) && !cOpaque) {
-    const l = scratchLight18[cIdx];
-    skySum += (l >> 4) & 0x0f;
-    blkSum += l & 0x0f;
-    count++;
-  }
-
-  const skyAvg = Math.round(skySum / count);
-  let blkAvg = Math.round(blkSum / count);
-  if (selfEmission > blkAvg) {
-    blkAvg = selfEmission;
-  }
-
-  // Return packed: bits 8..9 = aoLevel (0..3), bits 4..7 = skyAvg (0..15), bits 0..3 = blkAvg (0..15)
-  return (aoLevel << 8) | (skyAvg << 4) | blkAvg;
+  ensureRegistryLuts(registerExtraBlockShapes);
 }
 
 // ===========================================================================
@@ -1316,23 +600,6 @@ const CANDLE_CLUSTERS: readonly (readonly (readonly [number, number, number])[])
 ];
 
 /**
- * Context passed into `buildCustomBlock(...)` so custom non-cube, Phase 2 Redstone,
- * Phase 3 Copper, and Phase 4 Caves & Cliffs blocks can inspect local voxels, lighting, and power.
- */
-export interface CustomBlockContext {
-  readonly builder: MeshBuilder;
-  readonly chunk: Chunk;
-  readonly sy: number;
-  readonly world: WorldMeshAccessor;
-  /** Sample block ID relative to SubChunk local coords (safe for -1..16). */
-  getLocalBlock(lx: number, ly: number, lz: number): number;
-  /** Sample packed light byte `(sky<<4)|block` at SubChunk local coords (-1..16). */
-  getLocalLightByte(lx: number, ly: number, lz: number): number;
-  /** Sample Redstone power byte (0..255) at SubChunk local coords (0..15). */
-  getLocalPower(lx: number, ly: number, lz: number): number;
-}
-
-/**
  * Extensible custom-geometry builder for non-opaque / non-cube blocks in the `custom` pass.
  *
  * Handles:
@@ -1354,7 +621,7 @@ export function buildCustomBlock(
   meta: number,
   def: BlockDef,
 ): void {
-  const blockOverride = customBlockBuilders.get(blockId);
+  const blockOverride = getCustomBlockBuilder(blockId);
   if (blockOverride) {
     blockOverride(ctx, lx, ly, lz, blockId, meta, def);
     return;
@@ -2419,7 +1686,7 @@ export function buildCustomBlock(
     }
 
     default: {
-      const registeredShape = customShapeBuilders.get(def.shape);
+      const registeredShape = getCustomShapeBuilder(def.shape);
       if (registeredShape) {
         registeredShape(ctx, lx, ly, lz, blockId, meta, def);
         return;
@@ -2663,459 +1930,6 @@ export function emitLiquidBlock(
 }
 
 /**
- * Pass 1: 6-Face Greedy Mesher for all opaque cube blocks in the SubChunk.
- *
- * For each cardinal face direction and each slice `d in 0..15`:
- * 1. Build a 16×16 face mask storing `(texLayer, ao0..3)` in `scratchMaskA` and
- *    `(sky0..3, blk0..3)` in `scratchMaskB` for every visible exposed face.
- * 2. Sweep the mask greedily into maximal `W × H` rectangles where all cells share
- *    identical mask keys AND merging along an axis preserves exact linear vertex
- *    interpolation (no stretched corner gradients).
- * 3. Emit tiled UVs `(0..W, 0..H)`, white `aColor` `[1,1,1]`, and apply the AO diagonal flip rule!
- */
-function buildOpaquePass(builder: MeshBuilder, sub: SubChunk): void {
-  const axisStride = [1, PAD_SLICE, PAD_DIM] as const;
-  const sMeta = sub.meta;
-
-  const p00 = [0, 0, 0];
-  const p10 = [0, 0, 0];
-  const p11 = [0, 0, 0];
-  const p01 = [0, 0, 0];
-  const loc = [0, 0, 0];
-
-  for (let f = 0; f < 6; f++) {
-    const face = FACES[f];
-    const dAxis = face.dAxis;
-    const uAxis = face.uAxis;
-    const vAxis = face.vAxis;
-    const dStride = axisStride[dAxis];
-    const uStride = axisStride[uAxis];
-    const vStride = axisStride[vAxis];
-    const frontOffset = face.dir * dStride;
-
-    const basePadOrigin = PAD_SLICE + PAD_DIM + 1; // padIdx(0, 0, 0)
-
-    for (let d = 0; d < SUBCHUNK_SIZE; d++) {
-      const dBase = basePadOrigin + d * dStride;
-      loc[dAxis] = d;
-      let anyVisible = false;
-
-      // 1. Populate 16×16 slice mask for this depth slice
-      for (let v = 0; v < SUBCHUNK_SIZE; v++) {
-        const vBase = dBase + v * vStride;
-        loc[vAxis] = v;
-        const rowOff = v << 4;
-        for (let u = 0; u < SUBCHUNK_SIZE; u++) {
-          const cellIdx = vBase + u * uStride;
-          const blockId = scratchBlocks18[cellIdx];
-
-          if (blockId === 0) {
-            scratchMaskA[rowOff | u] = 0;
-            continue;
-          }
-
-          let tex: number;
-          let emit: number;
-          let uvRot = 0;
-          if (blockId < LUT_SIZE) {
-            if (lutOpaqueCube[blockId] === 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            const frontIdx = cellIdx + frontOffset;
-            if (fastIsOpaque(scratchBlocks18[frontIdx]) !== 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            if (lutDynamicOpaque[blockId] !== 0) {
-              loc[uAxis] = u;
-              const meta = sMeta[subIndex(loc[0], loc[1], loc[2])];
-              const resolved = resolveDirectionalOpaqueFace(blockId, meta, f);
-              tex = resolved.tex;
-              emit = resolved.emit;
-              uvRot = resolved.uvRot;
-            } else {
-              tex = lutFaceTex[blockId * 6 + f];
-              emit = lutEmit[blockId];
-            }
-          } else {
-            const def = getBlockDef(blockId);
-            if (!def.opaque || def.shape !== 'cube') {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            const frontIdx = cellIdx + frontOffset;
-            if (fastIsOpaque(scratchBlocks18[frontIdx]) !== 0) {
-              scratchMaskA[rowOff | u] = 0;
-              continue;
-            }
-            if (dynamicOpaqueResolvers.has(blockId)) {
-              loc[uAxis] = u;
-              const meta = sMeta[subIndex(loc[0], loc[1], loc[2])];
-              const resolved = resolveDirectionalOpaqueFace(blockId, meta, f);
-              tex = resolved.tex;
-              emit = resolved.emit;
-              uvRot = resolved.uvRot;
-            } else {
-              tex = getBlockFaceTexture(def, face.faceName);
-              emit = def.lightEmission;
-            }
-          }
-
-          const frontIdx = cellIdx + frontOffset;
-
-          // Compute 4 corners: C00 (-u,-v), C10 (+u,-v), C11 (+u,+v), C01 (-u,+v)
-          const c00 = sampleCornerAoAndLight(frontIdx, -uStride, -vStride, emit);
-          const c10 = sampleCornerAoAndLight(frontIdx,  uStride, -vStride, emit);
-          const c11 = sampleCornerAoAndLight(frontIdx,  uStride,  vStride, emit);
-          const c01 = sampleCornerAoAndLight(frontIdx, -uStride,  vStride, emit);
-
-          const ao00 = (c00 >> 8) & 3;
-          const ao10 = (c10 >> 8) & 3;
-          const ao11 = (c11 >> 8) & 3;
-          const ao01 = (c01 >> 8) & 3;
-
-          // Bit 30 = occupied flag; bits 0..7 = texLayer; bits 8..15 = 4×2-bit AO; bits 16..18 = uvRot (0..4)
-          scratchMaskA[rowOff | u] =
-            0x40000000 |
-            (tex & 0xff) |
-            (ao00 << 8) |
-            (ao10 << 10) |
-            (ao11 << 12) |
-            (ao01 << 14) |
-            ((uvRot & 7) << 16);
-
-          // 4 corners × 8-bit `(sky4 << 4 | blk4)` packed cleanly into 32 bits
-          scratchMaskB[rowOff | u] =
-            (c00 & 0xff) |
-            ((c10 & 0xff) << 8) |
-            ((c11 & 0xff) << 16) |
-            ((c01 & 0xff) << 24);
-
-          anyVisible = true;
-        }
-      }
-
-      if (!anyVisible) continue;
-
-      // 2. Greedy 2D rectangle merging on the 16×16 mask
-      const planeD = d + (face.dir > 0 ? 1 : 0);
-
-      for (let v = 0; v < SUBCHUNK_SIZE; v++) {
-        let u = 0;
-        while (u < SUBCHUNK_SIZE) {
-          const idx0 = (v << 4) | u;
-          const keyA = scratchMaskA[idx0];
-          if (keyA === 0) {
-            u++;
-            continue;
-          }
-          const keyB = scratchMaskB[idx0];
-
-          const tex = keyA & 0xff;
-          const ao00 = (keyA >> 8) & 3;
-          const ao10 = (keyA >> 10) & 3;
-          const ao11 = (keyA >> 12) & 3;
-          const ao01 = (keyA >> 14) & 3;
-          const uvRot = (keyA >> 16) & 7;
-
-          const l00 = keyB & 0xff;
-          const l10 = (keyB >>> 8) & 0xff;
-          const l11 = (keyB >>> 16) & 0xff;
-          const l01 = (keyB >>> 24) & 0xff;
-
-          // Only merge along U/V if shading is invariant along that axis (no stretched gradients)
-          const uniformAlongU = ao00 === ao10 && ao01 === ao11 && l00 === l10 && l01 === l11;
-          const uniformAlongV = ao00 === ao01 && ao10 === ao11 && l00 === l01 && l10 === l11;
-
-          // Expand width W along U
-          let w = 1;
-          if (uniformAlongU) {
-            while (u + w < SUBCHUNK_SIZE) {
-              const nextIdx = (v << 4) | (u + w);
-              if (scratchMaskA[nextIdx] !== keyA || scratchMaskB[nextIdx] !== keyB) break;
-              w++;
-            }
-          }
-
-          // Expand height H along V
-          let h = 1;
-          if (uniformAlongV) {
-            outerH: while (v + h < SUBCHUNK_SIZE) {
-              const nextRow = (v + h) << 4;
-              for (let k = 0; k < w; k++) {
-                const cell = nextRow | (u + k);
-                if (scratchMaskA[cell] !== keyA || scratchMaskB[cell] !== keyB) {
-                  break outerH;
-                }
-              }
-              h++;
-            }
-          }
-
-          // Clear merged rectangle from mask
-          for (let dv = 0; dv < h; dv++) {
-            const clearRow = (v + dv) << 4;
-            for (let du = 0; du < w; du++) {
-              scratchMaskA[clearRow | (u + du)] = 0;
-            }
-          }
-
-          // 3. Emit greedy quad with tiled UVs (0..W, 0..H) and AO diagonal flip
-          p00[dAxis] = planeD; p00[uAxis] = u;     p00[vAxis] = v;
-          p10[dAxis] = planeD; p10[uAxis] = u + w; p10[vAxis] = v;
-          p11[dAxis] = planeD; p11[uAxis] = u + w; p11[vAxis] = v + h;
-          p01[dAxis] = planeD; p01[uAxis] = u;     p01[vAxis] = v + h;
-
-          const uA = face.flipU ? w : 0;
-          const uB = face.flipU ? 0 : w;
-
-          // Per-corner UVs for p00=(u,v), p10=(u+w,v), p11=(u+w,v+h), p01=(u,v+h).
-          // When uvRot is 1..4 (OBSERVER_TOP facing N/E/S/W), rotate tiled UVs so v increases toward facing.
-          let uv00u = uA, uv00v = 0;
-          let uv10u = uB, uv10v = 0;
-          let uv11u = uB, uv11v = h;
-          let uv01u = uA, uv01v = h;
-          if (uvRot === 1) {
-            // North (-Z): v increases toward -Z (p00/p10 = v=h, p01/p11 = v=0)
-            uv00u = 0; uv00v = h; uv01u = 0; uv01v = 0; uv11u = w; uv11v = 0; uv10u = w; uv10v = h;
-          } else if (uvRot === 2) {
-            // East (+X): v increases toward +X (p10/p11 = v=w, p00/p01 = v=0)
-            uv00u = 0; uv00v = 0; uv01u = h; uv01v = 0; uv11u = h; uv11v = w; uv10u = 0; uv10v = w;
-          } else if (uvRot === 3) {
-            // South (+Z): v increases toward +Z (p01/p11 = v=h, p00/p10 = v=0)
-            uv00u = w; uv00v = 0; uv01u = w; uv01v = h; uv11u = 0; uv11v = h; uv10u = 0; uv10v = 0;
-          } else if (uvRot === 4) {
-            // West (-X): v increases toward -X (p00/p01 = v=w, p10/p11 = v=0)
-            uv00u = h; uv00v = w; uv01u = 0; uv01v = w; uv11u = 0; uv11v = 0; uv10u = h; uv10v = 0;
-          }
-
-          const sky00 = ((l00 >> 4) & 0x0f) / 15;
-          const blk00 = (l00 & 0x0f) / 15;
-          const sky10 = ((l10 >> 4) & 0x0f) / 15;
-          const blk10 = (l10 & 0x0f) / 15;
-          const sky11 = ((l11 >> 4) & 0x0f) / 15;
-          const blk11 = (l11 & 0x0f) / 15;
-          const sky01 = ((l01 >> 4) & 0x0f) / 15;
-          const blk01 = (l01 & 0x0f) / 15;
-
-          const a00 = AO_CURVE[ao00];
-          const a10 = AO_CURVE[ao10];
-          const a11 = AO_CURVE[ao11];
-          const a01 = AO_CURVE[ao01];
-
-          let base: number;
-          if (!face.flipWinding) {
-            base = builder.pushVertex(p00[0], p00[1], p00[2], face.nx, face.ny, face.nz, uv00u, uv00v, tex, sky00, blk00, a00);
-            builder.pushVertex(p10[0], p10[1], p10[2], face.nx, face.ny, face.nz, uv10u, uv10v, tex, sky10, blk10, a10);
-            builder.pushVertex(p11[0], p11[1], p11[2], face.nx, face.ny, face.nz, uv11u, uv11v, tex, sky11, blk11, a11);
-            builder.pushVertex(p01[0], p01[1], p01[2], face.nx, face.ny, face.nz, uv01u, uv01v, tex, sky01, blk01, a01);
-          } else {
-            base = builder.pushVertex(p00[0], p00[1], p00[2], face.nx, face.ny, face.nz, uv00u, uv00v, tex, sky00, blk00, a00);
-            builder.pushVertex(p01[0], p01[1], p01[2], face.nx, face.ny, face.nz, uv01u, uv01v, tex, sky01, blk01, a01);
-            builder.pushVertex(p11[0], p11[1], p11[2], face.nx, face.ny, face.nz, uv11u, uv11v, tex, sky11, blk11, a11);
-            builder.pushVertex(p10[0], p10[1], p10[2], face.nx, face.ny, face.nz, uv10u, uv10v, tex, sky10, blk10, a10);
-          }
-
-          // AO diagonal quad flip: split along the brighter diagonal to prevent shading creases
-          const aoSum02 = ao00 + ao11;
-          const aoSum13 = ao10 + ao01;
-          let flipQuad: boolean;
-          if (aoSum02 !== aoSum13) {
-            flipQuad = aoSum02 < aoSum13;
-          } else {
-            const lum02 = (l00 >> 4) + (l00 & 0x0f) + (l11 >> 4) + (l11 & 0x0f);
-            const lum13 = (l10 >> 4) + (l10 & 0x0f) + (l01 >> 4) + (l01 & 0x0f);
-            flipQuad = lum02 < lum13;
-          }
-          builder.pushQuadIndices(base, flipQuad);
-
-          u += w;
-        }
-      }
-    }
-  }
-}
-
-/**
- * Pass 2 & Pass 3: Custom cutout/Redstone blocks and Translucent blocks
- * (`WATER` source & flowing levels, `SLIME_BLOCK`, registered translucent blocks such as
- * `HONEY_BLOCK`, and translucent cubes such as `ICE` / `TINTED_GLASS`).
- */
-function buildCustomAndTranslucentPasses(
-  chunk: Chunk,
-  sy: number,
-  world: WorldMeshAccessor,
-  customBuilder: MeshBuilder,
-  translucentBuilder: MeshBuilder,
-): void {
-  const sub = chunk.subChunks[sy];
-  if (sub === null) return;
-
-  const sMeta = sub.meta;
-  const sPower = sub.power;
-
-  const getLocalBlock = (lx: number, ly: number, lz: number): number =>
-    scratchBlocks18[padIdx(lx, ly, lz)];
-  const getLocalLightByte = (lx: number, ly: number, lz: number): number =>
-    scratchLight18[padIdx(lx, ly, lz)];
-
-  const customCtx: CustomBlockContext = {
-    builder: customBuilder,
-    chunk,
-    sy,
-    world,
-    getLocalBlock,
-    getLocalLightByte,
-    getLocalPower: (lx, ly, lz) => (sPower !== null ? sPower[subIndex(lx, ly, lz)] : 0),
-  };
-
-  const translucentCtx: TranslucentBlockContext = {
-    builder: translucentBuilder,
-    chunk,
-    sy,
-    world,
-    getLocalBlock,
-    getLocalLightByte,
-  };
-
-  const waterTex = TextureId.WATER;
-  const slimeTex = TextureId.SLIME_BLOCK;
-
-  for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
-    let hasWaterTop = false;
-    scratchWaterMask.fill(0);
-
-    for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-      for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
-        const cIdx = padIdx(lx, ly, lz);
-        const blockId = scratchBlocks18[cIdx];
-        if (blockId === BlockId.AIR) continue;
-
-        const def = getBlockDef(blockId);
-        // Opaque cubes were already handled in Pass 1
-        if (def.opaque && def.shape === 'cube') continue;
-
-        const meta = sMeta[subIndex(lx, ly, lz)];
-
-        if (def.translucent) {
-          // -------------------------------------------------------------------
-          // Pass 3: Translucent Blocks (registered overrides, SLIME, Liquids, Ice/Tinted Glass)
-          // -------------------------------------------------------------------
-          const customTranslucent = translucentBlockBuilders.get(blockId);
-          if (customTranslucent && customTranslucent(translucentCtx, lx, ly, lz, blockId, meta, def)) {
-            continue;
-          }
-
-          if (blockId === BlockId.SLIME_BLOCK) {
-            emitTranslucentCoreBlock(translucentCtx, lx, ly, lz, blockId, slimeTex, 0.86, 1.0, 0.86);
-            continue;
-          }
-
-          if (def.shape === 'liquid') {
-            // Fast greedy top-face merging for still source WATER lakes (meta === 0)
-            if (blockId === BlockId.WATER && meta === 0) {
-              const aboveId = scratchBlocks18[cIdx + PAD_SLICE];
-              const topIsWater = aboveId === blockId;
-              if (!topIsWater && fastIsOpaque(aboveId) === 0) {
-                const selfLight = scratchLight18[cIdx];
-                const aboveLight = scratchLight18[cIdx + PAD_SLICE];
-                const bestSky = Math.max((selfLight >> 4) & 0x0f, (aboveLight >> 4) & 0x0f);
-                const bestBlk = Math.max(selfLight & 0x0f, aboveLight & 0x0f);
-                scratchWaterMask[(lz << 4) | lx] = ((bestSky << 4) | bestBlk) + 1;
-                hasWaterTop = true;
-              }
-              emitLiquidBlock(
-                translucentBuilder,
-                getLocalBlock,
-                getLocalLightByte,
-                lx,
-                ly,
-                lz,
-                blockId,
-                0,
-                def,
-                true,
-              );
-            } else {
-              emitLiquidBlock(
-                translucentBuilder,
-                getLocalBlock,
-                getLocalLightByte,
-                lx,
-                ly,
-                lz,
-                blockId,
-                meta,
-                def,
-                false,
-              );
-            }
-            continue;
-          }
-
-          // General translucent cube fallback (ICE, TINTED_GLASS, stained glass, etc.)
-          emitTranslucentCube(translucentCtx, lx, ly, lz, blockId, def, true);
-        } else {
-          // -------------------------------------------------------------------
-          // Pass 2: Custom Cutout, Non-Cube, Opaque Liquid & Redstone Geometry
-          // -------------------------------------------------------------------
-          buildCustomBlock(customCtx, lx, ly, lz, blockId, meta, def);
-        }
-      }
-    }
-
-    // Greedy-merge exposed flat source water top surfaces (y = ly + 0.875) on this Y layer
-    if (hasWaterTop) {
-      const ySurf = ly + 0.875;
-      for (let z = 0; z < SUBCHUNK_SIZE; z++) {
-        let x = 0;
-        while (x < SUBCHUNK_SIZE) {
-          const key = scratchWaterMask[(z << 4) | x];
-          if (key === 0) {
-            x++;
-            continue;
-          }
-
-          let w = 1;
-          while (x + w < SUBCHUNK_SIZE && scratchWaterMask[(z << 4) | (x + w)] === key) {
-            w++;
-          }
-
-          let h = 1;
-          outerW: while (z + h < SUBCHUNK_SIZE) {
-            const row = (z + h) << 4;
-            for (let k = 0; k < w; k++) {
-              if (scratchWaterMask[row | (x + k)] !== key) break outerW;
-            }
-            h++;
-          }
-
-          for (let dz = 0; dz < h; dz++) {
-            const row = (z + dz) << 4;
-            for (let dx = 0; dx < w; dx++) {
-              scratchWaterMask[row | (x + dx)] = 0;
-            }
-          }
-
-          const packedLight = key - 1;
-          const sky = ((packedLight >> 4) & 0x0f) / 15;
-          const blk = (packedLight & 0x0f) / 15;
-
-          const b = translucentBuilder.pushVertex(x, ySurf, z, 0, 1, 0, 0, 0, waterTex, sky, blk, 1.0);
-          translucentBuilder.pushVertex(x, ySurf, z + h, 0, 1, 0, 0, h, waterTex, sky, blk, 1.0);
-          translucentBuilder.pushVertex(x + w, ySurf, z + h, 0, 1, 0, w, h, waterTex, sky, blk, 1.0);
-          translucentBuilder.pushVertex(x + w, ySurf, z, 0, 1, 0, w, 0, waterTex, sky, blk, 1.0);
-          translucentBuilder.pushQuadIndices(b, false);
-
-          x += w;
-        }
-      }
-    }
-  }
-}
-
-/**
  * Meshes a single 16×16×16 SubChunk (`sy in 0..7`) into 3 render passes
  * (`opaque`, `custom`, `translucent`).
  */
@@ -3147,7 +1961,12 @@ export function meshSubChunk(
   if (hasNonOpaqueCube) {
     const customBuilder = new MeshBuilder(32);
     const translucentBuilder = new MeshBuilder(32);
-    buildCustomAndTranslucentPasses(chunk, sy, world, customBuilder, translucentBuilder);
+    buildCustomPass(chunk, sy, world, customBuilder, buildCustomBlock);
+    buildTranslucentPass(chunk, sy, world, translucentBuilder, {
+      emitTranslucentCoreBlock,
+      emitTranslucentCube,
+      emitLiquidBlock,
+    });
     customData = customBuilder.build();
     translucentData = translucentBuilder.build();
   } else {
@@ -3183,18 +2002,28 @@ export function meshChunk(
 
 /**
  * Collects every non-empty underlying ArrayBuffer from a `SubChunkMeshPayload`
- * (including `colors`) for zero-copy `postMessage(..., transfer)` out of Web Workers.
+ * for zero-copy `postMessage(..., transfer)` out of Web Workers.
  */
 export function collectMeshTransferables(payload: SubChunkMeshPayload, out: Transferable[]): void {
+  const seen = new Set<ArrayBuffer>();
+  for (const entry of out) {
+    if (entry instanceof ArrayBuffer) seen.add(entry);
+  }
+  const add = (view: ArrayBufferView): void => {
+    if (view.byteLength === 0) return;
+    const buffer = view.buffer as ArrayBuffer;
+    if (seen.has(buffer)) return;
+    seen.add(buffer);
+    out.push(buffer);
+  };
+
   const passes = [payload.opaque, payload.custom, payload.translucent];
   for (const p of passes) {
-    if (p.positions.byteLength > 0) out.push(p.positions.buffer);
-    if (p.normals.byteLength > 0) out.push(p.normals.buffer);
-    if (p.uvs.byteLength > 0) out.push(p.uvs.buffer);
-    if (p.texLayers.byteLength > 0) out.push(p.texLayers.buffer);
-    if (p.lights.byteLength > 0) out.push(p.lights.buffer);
-    if (p.aos.byteLength > 0) out.push(p.aos.buffer);
-    if (p.colors.byteLength > 0) out.push(p.colors.buffer);
-    if (p.indices.byteLength > 0) out.push(p.indices.buffer);
+    add(p.positions);
+    add(p.uvs);
+    add(p.normals);
+    add(p.surface);
+    add(p.colors);
+    add(p.indices);
   }
 }

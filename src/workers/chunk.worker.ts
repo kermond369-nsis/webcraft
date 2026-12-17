@@ -7,19 +7,12 @@
  */
 
 import type { BlockEntityData, SubChunkMeshPayload } from '../core/types';
-import { BlockId, isOpaque } from '../voxel/BlockRegistry';
-import {
-  Chunk,
-  CHUNK_SIZE,
-  MAX_Y,
-  MIN_Y,
-  SUBCHUNK_COUNT,
-} from '../voxel/Chunk';
+import { Chunk, SUBCHUNK_COUNT } from '../voxel/Chunk';
 import {
   collectMeshTransferables,
   meshChunk,
-  type WorldMeshAccessor,
 } from '../voxel/GreedyMesher';
+import { createWorkerMeshAccessor } from '../voxel/mesh/WorkerMeshAccessor';
 import { computeInitialChunkLight } from '../voxel/LightingEngine';
 import { WorldGenerator } from '../world/WorldGenerator';
 
@@ -69,76 +62,6 @@ function getGenerator(seed: number): WorldGenerator {
     cachedGenerator = new WorldGenerator(seed);
   }
   return cachedGenerator;
-}
-
-/**
- * Creates a fast single-chunk + 1-voxel deterministic skirt `WorldMeshAccessor`
- * inside the worker. Sampling the 1-block procedural terrain skirt eliminates hidden
- * underground chunk-border walls and preserves cross-border terrain AO on the very
- * first rendered frame!
- */
-function createWorkerMeshAccessor(chunk: Chunk, worldGen: WorldGenerator): WorldMeshAccessor {
-  const baseX = chunk.cx * CHUNK_SIZE;
-  const baseZ = chunk.cz * CHUNK_SIZE;
-
-  // Cache surface height for the 18×18 grid covering [-1..16] × [-1..16]
-  const skirtHeights = new Int16Array(18 * 18);
-  skirtHeights.fill(-32768);
-
-  const getSkirtHeight = (lx: number, lz: number): number => {
-    const idx = (lz + 1) * 18 + (lx + 1);
-    let h = skirtHeights[idx];
-    if (h === -32768) {
-      h = worldGen.getSurfaceHeight(baseX + lx, baseZ + lz);
-      skirtHeights[idx] = h;
-    }
-    return h;
-  };
-
-  return {
-    getBlock(wx: number, wy: number, wz: number): number {
-      if (wy < MIN_Y) return BlockId.AIR;
-      if (wy > MAX_Y) return BlockId.AIR;
-      const lx = wx - baseX;
-      const lz = wz - baseZ;
-      if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-        return chunk.getBlock(lx, wy, lz);
-      }
-      if (lx >= -1 && lx <= CHUNK_SIZE && lz >= -1 && lz <= CHUNK_SIZE) {
-        return worldGen.getTerrainBlockAt(wx, wy, wz, getSkirtHeight(lx, lz));
-      }
-      return BlockId.AIR;
-    },
-
-    getMeta(wx: number, wy: number, wz: number): number {
-      const lx = wx - baseX;
-      const lz = wz - baseZ;
-      if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-        return chunk.getMeta(lx, wy, lz);
-      }
-      return 0;
-    },
-
-    getLightByte(wx: number, wy: number, wz: number): number {
-      if (wy > MAX_Y) return 0xf0;
-      if (wy < MIN_Y) return 0x00;
-      const lx = wx - baseX;
-      const lz = wz - baseZ;
-      if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
-        return chunk.getLightByte(lx, wy, lz);
-      }
-      // For the 1-block procedural skirt, sample clamped border light if air/water
-      // so there is no artificial dark seam before main-thread neighbor stitching.
-      if (lx >= -1 && lx <= CHUNK_SIZE && lz >= -1 && lz <= CHUNK_SIZE) {
-        const b = worldGen.getTerrainBlockAt(wx, wy, wz, getSkirtHeight(lx, lz));
-        if (isOpaque(b)) return 0x00;
-        const clx = lx < 0 ? 0 : lx >= CHUNK_SIZE ? CHUNK_SIZE - 1 : lx;
-        const clz = lz < 0 ? 0 : lz >= CHUNK_SIZE ? CHUNK_SIZE - 1 : lz;
-        return chunk.getLightByte(clx, wy, clz);
-      }
-      return 0xf0;
-    },
-  };
 }
 
 /**

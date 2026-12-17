@@ -225,20 +225,16 @@ export interface CraftingRecipe {
 export interface MeshBufferData {
   /** Vertex positions: 3 floats per vertex (x, y, z) in subchunk-local space. */
   positions: Float32Array;
-  /** Vertex normals: 3 floats per vertex (nx, ny, nz). */
-  normals: Float32Array;
-  /** Tiled UVs for Greedy Meshing: 2 floats per vertex (u in 0..W, v in 0..H). */
+  /** Signed normalized xyz, padded to four bytes for both graphics backends. */
+  normals: Int8Array;
+  /** Unwrapped tiled UVs (0..W, 0..H). */
   uvs: Float32Array;
-  /** Texture layer index (TextureId): 1 float per vertex (attribute `aTexLayer`). */
-  texLayers: Float32Array;
-  /** Normalized lighting: 2 floats per vertex [skyLight / 15, blockLight / 15] (attribute `aLight`). */
-  lights: Float32Array;
-  /** Per-vertex ambient occlusion multiplier in ~0.35..1.0 (attribute `aAo`). */
-  aos: Float32Array;
-  /** Per-vertex RGB tint multiplier: 3 floats per vertex [r, g, b], default [1, 1, 1] (attribute `aColor`). */
-  colors: Float32Array;
-  /** Triangle indices. */
-  indices: Uint32Array;
+  /** Texture layer, sky light, block light and AO, uploaded as unorm8x4. */
+  surface: Uint8Array;
+  /** RGB multipliers in hundredths plus padding; values above 1 preserve highlights. */
+  colors: Uint8Array;
+  /** 0xffff is reserved on 16-bit backends. */
+  indices: Uint16Array | Uint32Array;
 }
 
 /** Complete 3-pass mesh output for a single 16×16×16 SubChunk. */

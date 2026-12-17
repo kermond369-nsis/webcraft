@@ -988,12 +988,10 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 4, true));
     geo.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
-    geo.setAttribute('aTexLayer', new THREE.BufferAttribute(data.texLayers, 1));
-    geo.setAttribute('aLight', new THREE.BufferAttribute(data.lights, 2));
-    geo.setAttribute('aAo', new THREE.BufferAttribute(data.aos, 1));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(data.colors, 3));
+    geo.setAttribute('aSurface', new THREE.BufferAttribute(data.surface, 4, true));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(data.colors, 4, true));
     geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
