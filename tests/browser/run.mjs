@@ -513,6 +513,14 @@ try {
     desktop: p => input(p, false), touch: p => input(p, true),
     snapshots, legacy, deadlines, resets, respawn, streaming,
   };
+  if (options.includes('edits')) {
+    cases.edits = async page => {
+      const { editLatency } = await import('./edit-latency.mjs');
+      await distance(page, 6);
+      await enter(page, false);
+      await editLatency(page);
+    };
+  }
   if (options.includes('soak')) {
     cases.soak = async page => {
       await distance(page, 6);
