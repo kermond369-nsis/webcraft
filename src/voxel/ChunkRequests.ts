@@ -13,6 +13,7 @@ interface Load {
 export class ChunkRequests {
   private readonly pool: WorkerPool;
   private readonly pending = new Map<string, Load>();
+  private readonly ready = new Map<Load, () => void>();
   private readonly retryAfter = new Map<string, number>();
   private readonly overrides = new Map<string, Uint8Array>();
   public read: ChunkManagerOptions['loadSavedChunk'];
@@ -23,6 +24,15 @@ export class ChunkRequests {
   }
 
   get size(): number { return this.pending.size; }
+  get readyCount(): number { return this.ready.size; }
+
+  flushReady(budgetMs: number): void {
+    const deadline = performance.now() + budgetMs;
+    for (const finish of this.ready.values()) {
+      finish();
+      if (performance.now() >= deadline) break;
+    }
+  }
 
   setOverride(key: string, raw: Uint8Array): void {
     this.overrides.set(key, raw.slice());
@@ -40,14 +50,16 @@ export class ChunkRequests {
     return new Promise((resolve) => {
       start();
       const request = this.pending.get(key);
-      if (request) request.waiters.push(resolve);
-      else resolve();
+      if (!request) return resolve();
+      request.waiters.push(resolve);
+      this.ready.get(request)?.();
     });
   }
 
   request(
     cx: number, cz: number, seed: number, priority: number,
     mount: (result: ChunkWorkerResponse, fromSave: boolean) => void,
+    defer = false,
   ): void {
     const key = chunkKey(cx, cz);
     if (this.pending.has(key)) return;
@@ -71,14 +83,18 @@ export class ChunkRequests {
           fail(new Error(result.error ?? 'Unexpected chunk coordinates'));
           return;
         }
-        try {
-          mount(result, bytes !== null);
-          this.retryAfter.delete(key);
-          this.overrides.delete(key);
-          this.finish(key, request);
-        } catch (error) {
-          fail(error);
-        }
+        const finish = () => {
+          try {
+            mount(result, bytes !== null);
+            this.retryAfter.delete(key);
+            this.overrides.delete(key);
+            this.finish(key, request);
+          } catch (error) {
+            fail(error);
+          }
+        };
+        if (defer && !request.waiters.length) this.ready.set(request, finish);
+        else finish();
       }, bytes ?? undefined);
       if (!accepted) fail(new Error('Unable to dispatch chunk'));
     };
@@ -93,6 +109,7 @@ export class ChunkRequests {
   }
 
   private finish(key: string, request: Load): void {
+    this.ready.delete(request);
     this.pending.delete(key);
     for (const resolve of request.waiters) resolve();
   }

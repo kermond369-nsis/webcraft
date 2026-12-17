@@ -253,6 +253,10 @@ export interface RenderStats {
   backend: 'WebGPU' | 'WebGL2';
   drawCalls: number;
   triangles: number;
+  worldDrawCalls: number;
+  worldTriangles: number;
+  overlayDrawCalls: number;
+  overlayTriangles: number;
 }
 
 /** Inspection snapshot of the voxel currently under the player's crosshair. */

@@ -1510,6 +1510,7 @@ export class Game {
     }, AUTOSAVE_INTERVAL_MS);
 
     // Render one immediate frame behind the title menu and start rAF loop
+    this.chunkManager.prepareFrame(this.renderer.camera);
     this.renderer.render();
     this.rafId = requestAnimationFrame(this.loop);
   }
@@ -2224,6 +2225,7 @@ export class Game {
     this.hud.setInteractionHint(activeHint);
 
     // 9. Render GPU frame (Pass 1 World + Pass 2 Overlay Viewmodel)
+    this.chunkManager.prepareFrame(this.renderer.camera);
     this.renderer.render();
 
     // 10. Update F3 DebugOverlay telemetry

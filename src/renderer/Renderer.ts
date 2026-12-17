@@ -37,6 +37,8 @@ export class Renderer {
   private readonly forceWebGL: boolean;
   private initialized = false;
   private disposed = false;
+  private worldDrawCalls = 0;
+  private worldTriangles = 0;
   private resizeObserver: ResizeObserver | null = null;
   private readonly onWindowResize: () => void;
 
@@ -218,6 +220,8 @@ export class Renderer {
     this.renderer.autoClearColor = true;
     this.renderer.autoClearDepth = true;
     this.renderer.render(this.scene, this.camera);
+    this.worldDrawCalls = this.renderer.info.render.drawCalls;
+    this.worldTriangles = this.renderer.info.render.triangles;
 
     if (this.overlayVisible && this.overlayScene.children.length > 0) {
       this.renderer.autoClearColor = false;
@@ -234,6 +238,10 @@ export class Renderer {
       backend: this.backendName,
       drawCalls: renderInfo?.drawCalls ?? 0,
       triangles: renderInfo?.triangles ?? 0,
+      worldDrawCalls: this.worldDrawCalls,
+      worldTriangles: this.worldTriangles,
+      overlayDrawCalls: renderInfo.drawCalls - this.worldDrawCalls,
+      overlayTriangles: renderInfo.triangles - this.worldTriangles,
     };
   }
 

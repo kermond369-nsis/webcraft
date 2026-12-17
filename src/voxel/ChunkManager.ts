@@ -18,8 +18,6 @@
 import * as THREE from 'three';
 import type {
   BlockEntityData,
-  MeshBufferData,
-  SubChunkMeshPayload,
 } from '../core/types';
 import {
   BlockId,
@@ -50,6 +48,7 @@ import {
   type WorldLightAccessor,
 } from './LightingEngine';
 import type { ChunkWorkerResponse } from '../workers/chunk.worker';
+import { ChunkMeshes } from './ChunkMeshes';
 import { ChunkRequests } from './ChunkRequests';
 
 /** Render materials provided by `@renderer`'s `VoxelMaterial` module. */
@@ -85,12 +84,10 @@ export interface ChunkManagerStats {
   loadedChunks: number;
   loadedSubChunks: number;
   pendingChunks: number;
-}
-
-interface SubChunkMeshSlot {
-  opaque: THREE.Mesh | null;
-  custom: THREE.Mesh | null;
-  translucent: THREE.Mesh | null;
+  pendingUploads: number;
+  pendingRemeshes: number;
+  geometryUploads: number;
+  rebuiltSections: number;
 }
 
 interface SpiralOffset {
@@ -114,7 +111,7 @@ const BORDER_REMESH_BUDGET_MS = 2.0;
 export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   private readonly scene: THREE.Scene;
   private readonly worldGroup: THREE.Group;
-  private readonly materials: ChunkMaterials;
+  private readonly meshes: ChunkMeshes;
   private readonly requests: ChunkRequests;
 
   private seed: number;
@@ -123,8 +120,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
   /** Active loaded chunks keyed by `chunkKey(cx, cz)`. */
   private readonly chunks = new Map<string, Chunk>();
-  /** Per-chunk 8-slot SubChunk mesh containers keyed by `chunkKey(cx, cz)`. */
-  private readonly meshBundles = new Map<string, SubChunkMeshSlot[]>();
+  private rebuiltSections = 0;
   /** Chunk keys that were hydrated from saved overrides (need neighbor border stitch). */
   private readonly savedChunkKeys = new Set<string>();
 
@@ -139,7 +135,6 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   private lastPlayerCx = 0;
   private lastPlayerCz = 0;
   private hasPlayerAnchor = false;
-  private activeSubChunkCount = 0;
   private epoch = 0;
   private disposed = false;
 
@@ -151,7 +146,6 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   constructor(options: ChunkManagerOptions) {
     this.scene = options.scene;
     this.seed = options.seed;
-    this.materials = options.materials;
     this.onChunkUnload = options.onChunkUnload;
     this.renderDistance = this.clampRenderDistance(
       options.renderDistance ?? DEFAULT_RENDER_DISTANCE,
@@ -160,6 +154,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.worldGroup = new THREE.Group();
     this.worldGroup.name = 'WebCraftWorldChunks';
     this.scene.add(this.worldGroup);
+    this.meshes = new ChunkMeshes(this.worldGroup, options.materials);
 
     this.requests = new ChunkRequests(options);
     this.rebuildSpiralOffsets();
@@ -176,14 +171,18 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
   /** Total active rendered 16×16×16 SubChunks containing at least one visible mesh pass. */
   public get loadedSubChunks(): number {
-    return this.activeSubChunkCount;
+    return this.meshes.activeSections;
   }
 
   public getStats(): ChunkManagerStats {
     return {
       loadedChunks: this.chunks.size,
-      loadedSubChunks: this.activeSubChunkCount,
+      loadedSubChunks: this.meshes.activeSections,
       pendingChunks: this.requests.size,
+      pendingUploads: this.requests.readyCount + this.meshes.pendingCount,
+      pendingRemeshes: this.remeshQueue.size,
+      geometryUploads: this.meshes.uploads,
+      rebuiltSections: this.rebuiltSections,
     };
   }
 
@@ -625,7 +624,8 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     const chunk = this.getChunk(cx, cz);
     if (!chunk) return;
     const payload = meshSubChunk(chunk, sy, this);
-    this.applySubChunkMesh(payload);
+    this.meshes.apply(payload);
+    this.rebuiltSections++;
   }
 
   /** Schedules a SubChunk for amortized background main-thread re-meshing. */
@@ -653,8 +653,11 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     const pcx = worldToChunkCoord(Math.floor(playerX));
     const pcz = worldToChunkCoord(Math.floor(playerZ));
     this.updatePlayerAnchor(pcx, pcz);
+    this.requests.flushReady(2);
     this.scheduleSpiralLoads(pcx, pcz);
+    const deadline = performance.now() + BORDER_REMESH_BUDGET_MS;
     this.processBorderRemeshBudget();
+    this.meshes.compactUntil(deadline);
   }
 
   private updatePlayerAnchor(pcx: number, pcz: number): void {
@@ -663,6 +666,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.lastPlayerCz = pcz;
     this.hasPlayerAnchor = true;
     this.unloadDistantChunks(pcx, pcz);
+    this.meshes.move(pcx, pcz);
   }
 
   /**
@@ -722,14 +726,9 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.batchDirtySubChunks.clear();
     this.batchLightCoords.clear();
 
-    // Dispose all geometries and remove meshes from scene
-    for (const key of Array.from(this.chunks.keys())) {
-      this.disposeChunkMeshes(key);
-    }
+    this.meshes.clear();
     this.chunks.clear();
     this.cachedChunk = undefined;
-    this.meshBundles.clear();
-    this.activeSubChunkCount = 0;
     this.hasPlayerAnchor = false;
   }
 
@@ -740,17 +739,13 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.epoch++;
     this.requests.dispose();
 
-    for (const key of Array.from(this.meshBundles.keys())) {
-      this.disposeChunkMeshes(key);
-    }
+    this.meshes.clear();
     this.chunks.clear();
     this.cachedChunk = undefined;
-    this.meshBundles.clear();
     this.remeshQueue.clear();
     this.batchDirtySubChunks.clear();
     this.batchLightCoords.clear();
     this.savedChunkKeys.clear();
-    this.activeSubChunkCount = 0;
 
     this.scene.remove(this.worldGroup);
   }
@@ -798,7 +793,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
           }
         }
 
-        this.disposeChunkMeshes(key);
+        this.meshes.disposeColumn(key);
         this.chunks.delete(key);
         if (this.cachedChunk === chunk) {
           this.cachedChunk = undefined;
@@ -835,7 +830,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     if (this.disposed || this.isChunkLoaded(cx, cz)) return;
     this.requests.request(cx, cz, this.seed, priority, (response, fromSave) => {
       this.handleWorkerComplete(response, fromSave);
-    });
+    }, priority > 4);
   }
 
   private handleWorkerComplete(res: ChunkWorkerResponse, fromSave: boolean): void {
@@ -871,7 +866,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
     // Mount worker-built SubChunk meshes immediately for instant terrain visibility
     for (let i = 0; i < res.meshes.length; i++) {
-      this.applySubChunkMesh(res.meshes[i]);
+      this.meshes.apply(res.meshes[i]);
     }
 
     // Stitch Sky & Block lighting seamlessly across borders with already-loaded neighbors
@@ -926,120 +921,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     }
   }
 
-  /**
-   * Builds or updates the Three.js `BufferGeometry` and `Mesh` objects for one
-   * SubChunk across `opaque`, `custom`, and `translucent` passes, disposing old
-   * geometries cleanly to prevent GPU memory leaks.
-   */
-  private applySubChunkMesh(payload: SubChunkMeshPayload): void {
-    const key = chunkKey(payload.cx, payload.cz);
-    let slots = this.meshBundles.get(key);
-    if (!slots) {
-      slots = new Array<SubChunkMeshSlot>(SUBCHUNK_COUNT);
-      for (let i = 0; i < SUBCHUNK_COUNT; i++) {
-        slots[i] = { opaque: null, custom: null, translucent: null };
-      }
-      this.meshBundles.set(key, slots);
-    }
-
-    const slot = slots[payload.sy];
-    const wasActive = slot.opaque !== null || slot.custom !== null || slot.translucent !== null;
-
-    const wx = payload.cx * CHUNK_SIZE;
-    const wy = MIN_Y + payload.sy * SUBCHUNK_SIZE;
-    const wz = payload.cz * CHUNK_SIZE;
-
-    slot.opaque = this.updatePassMesh(slot.opaque, payload.opaque, this.materials.opaque, wx, wy, wz, 0);
-    slot.custom = this.updatePassMesh(slot.custom, payload.custom, this.materials.custom, wx, wy, wz, 0);
-    slot.translucent = this.updatePassMesh(
-      slot.translucent,
-      payload.translucent,
-      this.materials.translucent,
-      wx,
-      wy,
-      wz,
-      1,
-    );
-
-    const isActive = slot.opaque !== null || slot.custom !== null || slot.translucent !== null;
-    if (!wasActive && isActive) {
-      this.activeSubChunkCount++;
-    } else if (wasActive && !isActive) {
-      this.activeSubChunkCount = Math.max(0, this.activeSubChunkCount - 1);
-    }
-  }
-
-  private updatePassMesh(
-    existing: THREE.Mesh | null,
-    data: MeshBufferData,
-    material: THREE.Material,
-    wx: number,
-    wy: number,
-    wz: number,
-    renderOrder: number,
-  ): THREE.Mesh | null {
-    if (data.indices.length === 0 || data.positions.length === 0) {
-      if (existing) {
-        this.worldGroup.remove(existing);
-        existing.geometry.dispose();
-      }
-      return null;
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 4, true));
-    geo.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
-    geo.setAttribute('aSurface', new THREE.BufferAttribute(data.surface, 4, true));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(data.colors, 4, true));
-    geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
-    geo.computeBoundingBox();
-    geo.computeBoundingSphere();
-
-    if (existing) {
-      const oldGeo = existing.geometry;
-      existing.geometry = geo;
-      oldGeo.dispose();
-      return existing;
-    }
-
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.position.set(wx, wy, wz);
-    mesh.frustumCulled = true;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    mesh.renderOrder = renderOrder;
-    this.worldGroup.add(mesh);
-    return mesh;
-  }
-
-  private disposeChunkMeshes(key: string): void {
-    const slots = this.meshBundles.get(key);
-    if (!slots) return;
-
-    for (let sy = 0; sy < SUBCHUNK_COUNT; sy++) {
-      const slot = slots[sy];
-      const wasActive = slot.opaque !== null || slot.custom !== null || slot.translucent !== null;
-      if (slot.opaque) {
-        this.worldGroup.remove(slot.opaque);
-        slot.opaque.geometry.dispose();
-        slot.opaque = null;
-      }
-      if (slot.custom) {
-        this.worldGroup.remove(slot.custom);
-        slot.custom.geometry.dispose();
-        slot.custom = null;
-      }
-      if (slot.translucent) {
-        this.worldGroup.remove(slot.translucent);
-        slot.translucent.geometry.dispose();
-        slot.translucent = null;
-      }
-      if (wasActive) {
-        this.activeSubChunkCount = Math.max(0, this.activeSubChunkCount - 1);
-      }
-    }
-
-    this.meshBundles.delete(key);
+  public prepareFrame(camera: THREE.PerspectiveCamera): void {
+    this.meshes.prepareFrame(camera);
   }
 }
