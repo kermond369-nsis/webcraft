@@ -960,24 +960,14 @@ export function craftRecipe(
   let actualTimes = 0;
   if (canFitCraftBatch(slots, requirements, recipe.output, affordable)) {
     actualTimes = affordable;
-  } else if (affordable <= 64) {
-    // Exact downward scan handles non-monotone slot-freeing edge cases (e.g. full inventory)
+  } else {
+    // Exact downward scan: fitting is not monotone in `times` because consuming a full
+    // ingredient stack at a threshold frees a slot while output slots grow more slowly.
+    // `affordable` is bounded by 36 stackable slots (<= 2304) for real inventories.
     for (let candidate = affordable - 1; candidate >= 1; candidate--) {
       if (canFitCraftBatch(slots, requirements, recipe.output, candidate)) {
         actualTimes = candidate;
         break;
-      }
-    }
-  } else {
-    let lo = 1;
-    let hi = affordable - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (canFitCraftBatch(slots, requirements, recipe.output, mid)) {
-        actualTimes = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
       }
     }
   }

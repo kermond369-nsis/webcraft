@@ -28,14 +28,14 @@
  *     Iron Trapdoor, Note Block (rising-edge latch + 25-semitone procedural synthesis),
  *     Chest (27 slots), Hopper (5 slots, 8-tick transfer, Redstone locking), and
  *     Pistons / Sticky Pistons (via `PistonSystem`).
+ * - **Rule Modules**: `RedstoneNetworkSolver` owns local signal convergence,
+ *   `DelayedComponents` owns timed diode/torch/observer/lamp state, and
+ *   `ContainerTransferSystem` owns slot routing and hopper transfer. This facade keeps the
+ *   public API, deterministic scheduler, deduplication, and `runInBatch` flush boundary.
  */
 
 import type {
-  BlockEntityData,
-  BrewingStandBlockEntityData,
-  ContainerKind,
   ContainerState,
-  FurnaceBlockEntityData,
   InventorySlot,
   JukeboxBlockEntityData,
   LecternBlockEntityData,
@@ -46,16 +46,12 @@ import type {
 import type { TickScheduler } from '../../core/TickScheduler';
 import {
   BlockId,
-  getFuelTicks,
-  getMaxStackSize,
   isContainerBlock,
   isFurnaceBlock,
   isOpaque,
-  isPotionItem,
   isPressurePlateBlock,
   isRailBlock,
   isRedstoneConductor,
-  isSolid,
 } from '../../voxel/BlockRegistry';
 import {
   CHUNK_SIZE,
@@ -73,7 +69,6 @@ import {
   type SoundEngine,
 } from '../../audio/SoundEngine';
 import {
-  CHEST_SLOT_COUNT,
   DIR4_DX,
   DIR4_DZ,
   DIR6_DX,
@@ -81,84 +76,74 @@ import {
   DIR6_DZ,
   Dir6,
   DirH,
-  DustConn,
-  HOPPER_SLOT_COUNT,
-  HOPPER_TRANSFER_COOLDOWN_TICKS,
-  LAMP_OFF_DELAY_TICKS,
-  MAX_STACK_SIZE,
   MOUNT_ATTACH_DX,
   MOUNT_ATTACH_DY,
   MOUNT_ATTACH_DZ,
   OAK_BUTTON_TICKS,
   PRESSURE_PLATE_DEBOUNCE_TICKS,
-  PRIORITY_DIODE_INTO_DIODE,
-  PRIORITY_DIODE_OFF,
-  PRIORITY_DIODE_ON,
-  PRIORITY_LAMP_OFF,
   PRIORITY_NORMAL,
   REDSTONE_TICK_GT,
   STONE_BUTTON_TICKS,
-  TORCH_BURNOUT_COOLDOWN_TICKS,
-  TORCH_BURNOUT_MAX_TOGGLES,
-  TORCH_BURNOUT_WINDOW_TICKS,
-  computeContainerSignalFromSlots,
-  createEmptySlots,
-  dustPointsInDir,
   getButtonMount,
   getComparatorFacing,
+  getDispenserFacing,
   getDoorFacing,
   getEffectiveSolidPower,
-  getHopperOutputDir,
   getInteractionHint,
   getLeverMount,
   getLightningRodAttachDir6,
-  getMountAttachDir6,
   getNotePitch,
-  getObserverDetectFace,
   getObserverOutputFace,
   getPistonFacing,
   getPistonHeadFacing,
+  getRailShape,
   getRepeaterDelayIdx,
-  getRepeaterDelayTicks,
   getRepeaterFacing,
   getSignalPower,
   getStrongPower,
-  getTorchMount,
+  getTripwireHookFacing,
   getWeakPower,
   isButtonPressed,
   isComparatorLit,
   isComparatorSubtract,
+  isDaylightInverted,
+  isDispenserPowered,
   isDoorOpen,
   isDoorUpper,
+  isFenceGateOpen,
   isHopperLocked,
+  isLecternPulsing,
   isLeverOn,
   isLightningRodEnergized,
   isNotePrevPowered,
   isObserverPulsing,
   isPistonExtended,
   isPlatePressed,
+  isRailPowered,
   isRepeaterLit,
   isRepeaterLocked,
+  isSculkSensorActive,
   isTorchLit,
+  isTripwireHookAttached,
+  isTripwireHookPowered,
   isTrapdoorOpen,
-  leftDirH,
-  oppositeDir6,
   oppositeDirH,
   packComparatorMeta,
-  packDustMeta,
   packNoteMeta,
   packRepeaterMeta,
-  packSolidPower,
+  packTripwireHookMeta,
   parsePosKey,
   posKey,
-  rightDirH,
+  setDaylightInverted,
+  setDispenserPowered,
+  setFenceGateOpen,
+  setLecternPulsing,
+  setRailPowered,
+  setSculkSensorActive,
   setButtonPressed,
   setDoorOpen,
-  setHopperLocked,
   setLeverOn,
-  setObserverPulsing,
   setPlatePressed,
-  setTorchLit,
   setTrapdoorOpen,
   worldSetBlock,
   worldSetMeta,
@@ -170,96 +155,50 @@ import {
   type RedstoneWorldAccess,
 } from './RedstoneBits';
 import { PistonSystem, type PoppedBreakableBlock } from './PistonSystem';
+import { ContainerTransferSystem, DISPENSER_SLOT_COUNT } from './ContainerTransfer';
+import {
+  DelayedComponents,
+  type DelayedComponentTickKind,
+} from './DelayedComponents';
+import { RedstoneNetworkSolver } from './RedstoneNetworkSolver';
+
+export {
+  BREWING_STAND_SLOT_COUNT,
+  DISPENSER_SLOT_COUNT,
+  FURNACE_SLOT_COUNT,
+} from './ContainerTransfer';
+export {
+  getDispenserFacing,
+  getFenceGateFacing,
+  getRailShape,
+  getTripwireHookFacing,
+  isDaylightInverted,
+  isDispenserPowered,
+  isFenceGateOpen,
+  isLecternPulsing,
+  isRailPowered,
+  isSculkSensorActive,
+  isTripwireHookAttached,
+  isTripwireHookPowered,
+  packTripwireHookMeta,
+  setDaylightInverted,
+  setDispenserPowered,
+  setFenceGateOpen,
+  setLecternPulsing,
+  setRailPowered,
+  setSculkSensorActive,
+} from './RedstoneBits';
 
 // =========================================================================
 // MC 1.17 Redstone Expansion Bit Helpers & Constants
 // =========================================================================
 
-export const DISPENSER_SLOT_COUNT = 9;
-export const FURNACE_SLOT_COUNT = 3;
-export const BREWING_STAND_SLOT_COUNT = 5;
 export const TRIPWIRE_MAX_LENGTH = 40;
 export const TRIPWIRE_PULSE_TICKS = 10;
 export const RAIL_MAX_POWER_PROPAGATION = 8;
 export const SCULK_SENSOR_RANGE = 8;
 export const SCULK_SENSOR_ACTIVE_TICKS = 40;
 export const DAY_TICKS = 24000;
-
-/** Dispenser / Dropper: bits 0..2 = 6-dir facing (`Dir6`), bit 3 (`0x08`) = rising-edge latch. */
-export function getDispenserFacing(meta: number): Dir6 {
-  const f = meta & 0x07;
-  return (f <= 5 ? f : Dir6.NORTH) as Dir6;
-}
-export function isDispenserPowered(meta: number): boolean {
-  return (meta & 0x08) !== 0;
-}
-export function setDispenserPowered(meta: number, powered: boolean): number {
-  return powered ? (meta | 0x08) : (meta & ~0x08);
-}
-
-/** Daylight Detector: bit 0 (`0x01`) = inverted (night sensor). */
-export function isDaylightInverted(meta: number): boolean {
-  return (meta & 0x01) !== 0;
-}
-export function setDaylightInverted(meta: number, inverted: boolean): number {
-  return inverted ? (meta | 0x01) : (meta & ~0x01);
-}
-
-/** Oak Fence Gate: bits 0..1 = facing (`DirH`), bit 2 (`0x04`) = OPEN. */
-export function getFenceGateFacing(meta: number): DirH {
-  return (meta & 0x03) as DirH;
-}
-export function isFenceGateOpen(meta: number): boolean {
-  return (meta & 0x04) !== 0;
-}
-export function setFenceGateOpen(meta: number, open: boolean): number {
-  return open ? (meta | 0x04) : (meta & ~0x04);
-}
-
-/** Tripwire Hook: bits 0..1 = outward facing (`DirH`), bit 2 (`0x04`) = ATTACHED, bit 3 (`0x08`) = POWERED. */
-export function getTripwireHookFacing(meta: number): DirH {
-  return (meta & 0x03) as DirH;
-}
-export function isTripwireHookAttached(meta: number): boolean {
-  return (meta & 0x04) !== 0;
-}
-export function isTripwireHookPowered(meta: number): boolean {
-  return (meta & 0x08) !== 0;
-}
-export function packTripwireHookMeta(facing: DirH, attached: boolean, powered: boolean): number {
-  return (facing & 0x03) | (attached ? 0x04 : 0) | (powered ? 0x08 : 0);
-}
-
-/** Lectern: bits 0..1 = facing, bit 2 (`0x04`) = HAS_BOOK, bit 3 (`0x08`) = PULSING. */
-export function isLecternPulsing(meta: number): boolean {
-  return (meta & 0x08) !== 0;
-}
-export function setLecternPulsing(meta: number, pulsing: boolean): number {
-  return pulsing ? (meta | 0x08) : (meta & ~0x08);
-}
-
-/**
- * Rails:
- * - Normal `RAIL`: `meta & 0x0f` = shape `0..9` (`0=NS, 1=EW, 2=AscE, 3=AscW, 4=AscN, 5=AscS, 6=SE, 7=SW, 8=NW, 9=NE`).
- * - `POWERED_RAIL` / `DETECTOR_RAIL` / `ACTIVATOR_RAIL`: `meta & 0x07` = shape `0..5`, `meta & 0x08` = POWERED.
- */
-export function getRailShape(blockId: BlockId | number, meta: number): number {
-  return blockId === BlockId.RAIL ? (meta & 0x0f) : (meta & 0x07);
-}
-export function isRailPowered(meta: number): boolean {
-  return (meta & 0x08) !== 0;
-}
-export function setRailPowered(meta: number, powered: boolean): number {
-  return powered ? ((meta & 0x07) | 0x08) : (meta & 0x07);
-}
-
-/** Sculk Sensor: bit 3 (`0x08`) = ACTIVE (matches ExtraBlockShapes glowing tendril state). */
-export function isSculkSensorActive(meta: number): boolean {
-  return (meta & 0x08) !== 0;
-}
-export function setSculkSensorActive(meta: number, active: boolean): number {
-  return active ? (meta | 0x08) : (meta & ~0x08);
-}
 
 /** Optional query returning the number of ItemEntities inside the world AABB `[minX..maxX] × [minY..maxY] × [minZ..maxZ]`. */
 export type ItemEntityCountQuery = (
@@ -330,15 +269,9 @@ type ExtendedRedstoneWorldAccess = RedstoneWorldAccess & {
 };
 
 type TickKind =
-  | 'torch'
-  | 'torch_recover'
-  | 'repeater'
-  | 'comparator'
-  | 'observer_on'
-  | 'observer_off'
+  | DelayedComponentTickKind
   | 'button_off'
   | 'plate_check'
-  | 'lamp_off'
   | 'piston_eval'
   | 'target_off'
   | 'tripwire_off'
@@ -346,18 +279,7 @@ type TickKind =
   | 'sculk_off'
   | 'detector_rail_off';
 
-const MAX_DUST_SOLVE_NODES = 4096;
-const MAX_CASCADE_ITERATIONS = 24;
 const ORE_SPARK_COOLDOWN_TICKS = 8;
-
-interface DustNode {
-  x: number;
-  y: number;
-  z: number;
-  key: string;
-  oldPower: number;
-  newPower: number;
-}
 
 interface TargetPulseState {
   power: number;
@@ -370,38 +292,6 @@ interface SculkPulseState {
   expiresTick: number;
 }
 
-interface ContainerSpec {
-  kind: ContainerKind;
-  slotCount: number;
-  title: string;
-}
-
-function getContainerSpec(blockId: BlockId | number): ContainerSpec | null {
-  switch (blockId) {
-    case BlockId.CHEST:
-      return { kind: 'chest', slotCount: CHEST_SLOT_COUNT, title: '储物箱 (27格)' };
-    case BlockId.TRAPPED_CHEST:
-      return { kind: 'trapped_chest', slotCount: CHEST_SLOT_COUNT, title: '陷阱箱 (27格)' };
-    case BlockId.BARREL:
-      return { kind: 'barrel', slotCount: CHEST_SLOT_COUNT, title: '木桶 (27格)' };
-    case BlockId.HOPPER:
-      return { kind: 'hopper', slotCount: HOPPER_SLOT_COUNT, title: '漏斗 (5格)' };
-    case BlockId.DISPENSER:
-      return { kind: 'dispenser', slotCount: DISPENSER_SLOT_COUNT, title: '发射器 (9格)' };
-    case BlockId.DROPPER:
-      return { kind: 'dropper', slotCount: DISPENSER_SLOT_COUNT, title: '投掷器 (9格)' };
-    case BlockId.FURNACE:
-      return { kind: 'furnace', slotCount: FURNACE_SLOT_COUNT, title: '熔炉' };
-    case BlockId.BLAST_FURNACE:
-      return { kind: 'blast_furnace', slotCount: FURNACE_SLOT_COUNT, title: '高炉' };
-    case BlockId.SMOKER:
-      return { kind: 'smoker', slotCount: FURNACE_SLOT_COUNT, title: '烟熏炉' };
-    case BlockId.BREWING_STAND:
-      return { kind: 'brewing_stand', slotCount: BREWING_STAND_SLOT_COUNT, title: '酿造台' };
-    default:
-      return null;
-  }
-}
 
 function isWoolBlock(id: BlockId | number): boolean {
   return id >= BlockId.WHITE_WOOL && id <= BlockId.BLACK_WOOL;
@@ -469,6 +359,9 @@ export class RedstoneEngine {
   private readonly world: ExtendedRedstoneWorldAccess;
   private readonly scheduler: TickScheduler;
   private readonly sound?: SoundEngine;
+  private readonly network: RedstoneNetworkSolver;
+  private readonly delayed: DelayedComponents;
+  private readonly containers: ContainerTransferSystem;
   private callbacks: RedstoneEngineCallbacks;
 
   private _paused = false;
@@ -476,12 +369,6 @@ export class RedstoneEngine {
 
   /** Deduplication map (`"x,y,z|kind" -> targetTick`) preventing duplicate scheduled ticks. */
   private readonly pendingTicks = new Map<string, number>();
-  /** Rolling toggle timestamps per Redstone Torch for 60-tick / >8-toggle burnout protection. */
-  private readonly torchToggleHistory = new Map<string, number[]>();
-  /** Burnout expiration game tick per burned-out Redstone Torch. */
-  private readonly torchBurnoutUntil = new Map<string, number>();
-  /** Active loaded Hoppers keyed by `posKey(x, y, z)`. */
-  private readonly activeHoppers = new Set<string>();
   /** Active loaded Daylight Detectors keyed by `posKey(x, y, z)`. */
   private readonly activeDaylightDetectors = new Set<string>();
   /** Active loaded Sculk Sensors keyed by `posKey(x, y, z)`. */
@@ -514,15 +401,6 @@ export class RedstoneEngine {
   /** Throttle tick for redstone ore step sparks. */
   private lastOreSparkTick = -100;
 
-  /** Explicit per-coordinate external strong power overrides (e.g. Phase 3 Lightning Rod). */
-  private readonly externalStrongOverrides = new Map<string, number>();
-  /** Registered Phase 3 external power provider hooks. */
-  private readonly externalProviders: ExternalPowerProvider[] = [];
-
-  /** Deferred dirty coordinates accumulated across cascades during a solve. */
-  private readonly cascadeDirty = new Map<string, Vec3>();
-  private solvingNetwork = false;
-
   constructor(
     world: RedstoneWorldAccess,
     scheduler: TickScheduler,
@@ -532,10 +410,44 @@ export class RedstoneEngine {
     this.scheduler = scheduler;
     this.sound = options.sound;
     this.callbacks = options.callbacks ?? {};
-    if (options.externalPowerProviders) {
-      this.externalProviders.push(...options.externalPowerProviders);
-    }
     this.pistons = new PistonSystem(this.world, this.sound, this.callbacks);
+    this.network = new RedstoneNetworkSolver(this.world, {
+      notifyObserversOfChange: (x, y, z, reason) =>
+        this.delayed.notifyObserversOfChange(x, y, z, reason),
+      evaluateReactiveBlock: (x, y, z) => this.evaluateReactiveBlock(x, y, z),
+      getTargetPower: (x, y, z) => this.activeTargets.get(posKey(x, y, z))?.power ?? 0,
+      isTrappedChestOpen: (x, y, z) => this.openTrappedChests.has(posKey(x, y, z)),
+    });
+    this.delayed = new DelayedComponents(
+      this.world,
+      this.scheduler,
+      this.network,
+      this.sound,
+      () => this.callbacks,
+      {
+        getContainerSignal: (x, y, z) => this.getContainerSignal(x, y, z),
+        scheduleDeduped: (x, y, z, delayTicks, blockId, priority, kind) =>
+          this.scheduleDeduped(x, y, z, delayTicks, blockId, priority, kind),
+        enqueueCascade: (positions) => this.network.enqueueCascade(positions),
+      },
+    );
+    this.containers = new ContainerTransferSystem(
+      this.world,
+      () => this.callbacks,
+      {
+        getReceivedMechanismPower: (x, y, z) =>
+          this.network.getReceivedMechanismPower(x, y, z),
+        notifyObserversOfChange: (x, y, z, reason) =>
+          this.delayed.notifyObserversOfChange(x, y, z, reason),
+        notifyComparatorsOfContainer: (x, y, z) =>
+          this.delayed.notifyComparatorsOfContainer(x, y, z),
+      },
+    );
+    if (options.externalPowerProviders) {
+      for (let i = 0; i < options.externalPowerProviders.length; i++) {
+        this.network.registerExternalPowerProvider(options.externalPowerProviders[i]);
+      }
+    }
   }
 
   // =========================================================================
@@ -572,7 +484,7 @@ export class RedstoneEngine {
       paused: this._paused,
       speed: this._simSpeed,
       scheduledTicks: this.scheduler.size,
-      activeHoppers: this.activeHoppers.size,
+      activeHoppers: this.containers.getActiveHopperCount(),
     };
   }
 
@@ -584,9 +496,9 @@ export class RedstoneEngine {
   /** Clears runtime caches when resetting to a new world or reloading a save. */
   public reset(): void {
     this.pendingTicks.clear();
-    this.torchToggleHistory.clear();
-    this.torchBurnoutUntil.clear();
-    this.activeHoppers.clear();
+    this.network.reset();
+    this.delayed.reset();
+    this.containers.reset();
     this.activeDaylightDetectors.clear();
     this.activeSculkSensors.clear();
     this.trackedItemPlates.clear();
@@ -600,8 +512,6 @@ export class RedstoneEngine {
     this.openTrappedChests.clear();
     this.activeTripwireHooks.clear();
     this.activeSculkPulses.clear();
-    this.externalStrongOverrides.clear();
-    this.cascadeDirty.clear();
     this.lastOreSparkTick = -100;
     this.lastWorldTime = 6000;
     this.lastIsStorming = false;
@@ -617,9 +527,7 @@ export class RedstoneEngine {
    * Registers a Phase 3 external power provider (e.g. Lightning Rod strike pulse).
    */
   public registerExternalPowerProvider(provider: ExternalPowerProvider): void {
-    if (!this.externalProviders.includes(provider)) {
-      this.externalProviders.push(provider);
-    }
+    this.network.registerExternalPowerProvider(provider);
   }
 
   /**
@@ -630,37 +538,14 @@ export class RedstoneEngine {
     const bx = Math.floor(x);
     const by = Math.floor(y);
     const bz = Math.floor(z);
-    const clamped = Math.max(0, Math.min(15, Math.floor(strength)));
-    const key = posKey(bx, by, bz);
-    const prev = this.externalStrongOverrides.get(key) ?? 0;
-    if (prev === clamped) return;
-
-    if (clamped === 0) {
-      this.externalStrongOverrides.delete(key);
-    } else {
-      this.externalStrongOverrides.set(key, clamped);
-    }
-
+    if (!this.network.setExternalStrongOverride(bx, by, bz, strength)) return;
     this.runInBatch(() => {
-      this.solveNetwork([[bx, by, bz]]);
+      this.network.solveNetwork([[bx, by, bz]]);
     });
   }
 
   public isExternalPowerSource(x: number, y: number, z: number): boolean {
-    const bx = Math.floor(x);
-    const by = Math.floor(y);
-    const bz = Math.floor(z);
-    if ((this.externalStrongOverrides.get(posKey(bx, by, bz)) ?? 0) > 0) return true;
-    for (let i = 0; i < this.externalProviders.length; i++) {
-      const p = this.externalProviders[i];
-      if (p.getStrongPowerInto && p.getStrongPowerInto(bx, by, bz) > 0) return true;
-      if (p.getDirectPower) {
-        for (let d = 0; d < 6; d++) {
-          if (p.getDirectPower(bx, by, bz, d as Dir6) > 0) return true;
-        }
-      }
-    }
-    return false;
+    return this.network.isExternalPowerSource(x, y, z);
   }
 
   // =========================================================================
@@ -690,7 +575,7 @@ export class RedstoneEngine {
           this.processScheduledTicksInternal(due, tick);
         }
       }
-      this.tickHoppersInternal(tick);
+      this.containers.tickHoppers();
     });
     return tick;
   }
@@ -717,9 +602,9 @@ export class RedstoneEngine {
    * Runs per-game-tick Hopper item transfers (1 item / 8 game ticks when unlocked).
    * Call once per game tick when `Game.ts` drives `TickScheduler` directly.
    */
-  public tickHoppers(currentTick: number = this.scheduler.getCurrentTick()): void {
+  public tickHoppers(_currentTick: number = this.scheduler.getCurrentTick()): void {
     this.runInBatch(() => {
-      this.tickHoppersInternal(currentTick);
+      this.containers.tickHoppers();
     });
   }
 
@@ -747,7 +632,7 @@ export class RedstoneEngine {
           for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
             const id = blocks[subIndex(lx, ly, lz)];
             if (id === BlockId.HOPPER) {
-              this.activeHoppers.add(posKey(baseX + lx, baseY + ly, baseZ + lz));
+              this.containers.registerHopper(baseX + lx, baseY + ly, baseZ + lz);
             } else if (id === BlockId.DAYLIGHT_DETECTOR) {
               this.activeDaylightDetectors.add(posKey(baseX + lx, baseY + ly, baseZ + lz));
             } else if (id === BlockId.SCULK_SENSOR) {
@@ -783,7 +668,7 @@ export class RedstoneEngine {
         }
       }
     };
-    pruneSet(this.activeHoppers);
+    this.containers.unregisterChunk(cx, cz);
     pruneSet(this.activeDaylightDetectors);
     pruneSet(this.activeSculkSensors);
     pruneSet(this.trackedItemPlates);
@@ -859,9 +744,9 @@ export class RedstoneEngine {
         this.updateRailAndNeighbors(bx, by, bz, dirty);
       } else if (isContainerBlock(blockId)) {
         if (blockId === BlockId.HOPPER) {
-          this.activeHoppers.add(key);
+          this.containers.registerHopper(bx, by, bz);
         }
-        this.ensureContainerEntity(bx, by, bz, blockId);
+        this.containers.ensureContainerEntity(bx, by, bz, blockId);
         this.notifyComparatorsOfContainer(bx, by, bz);
       } else if (
         blockId === BlockId.COMPOSTER ||
@@ -936,8 +821,7 @@ export class RedstoneEngine {
       worldSetPower(this.world, bx, by, bz, 0);
 
       if (prevBlockId === BlockId.REDSTONE_TORCH) {
-        this.torchToggleHistory.delete(key);
-        this.torchBurnoutUntil.delete(key);
+        this.delayed.clearTorchState(bx, by, bz);
         dirty.push([bx, by + 1, bz]);
       } else if (prevBlockId === BlockId.LEVER) {
         dirty.push(this.getAttachedPos(bx, by, bz, getLeverMount(prevMeta)));
@@ -1026,7 +910,7 @@ export class RedstoneEngine {
         }
       } else if (isContainerBlock(prevBlockId)) {
         if (prevBlockId === BlockId.HOPPER) {
-          this.activeHoppers.delete(key);
+          this.containers.unregisterHopper(bx, by, bz);
         } else if (prevBlockId === BlockId.TRAPPED_CHEST) {
           this.openTrappedChests.delete(key);
           dirty.push([bx, by - 1, bz]);
@@ -1121,7 +1005,7 @@ export class RedstoneEngine {
           worldSetMeta(this.world, bx, by, bz, nextMeta);
           this.sound?.playClick(nextSub);
           this.notifyObserversOfChange(bx, by, bz, 'comparator_mode');
-          this.evaluateComparator(bx, by, bz);
+          this.delayed.evaluateComparator(bx, by, bz);
         });
         return { handled: true };
       }
@@ -1204,7 +1088,7 @@ export class RedstoneEngine {
       case BlockId.SMOKER:
       case BlockId.BREWING_STAND: {
         if (blockId === BlockId.HOPPER) {
-          this.activeHoppers.add(posKey(bx, by, bz));
+          this.containers.registerHopper(bx, by, bz);
         }
         if (
           blockId === BlockId.CHEST ||
@@ -1825,40 +1709,7 @@ export class RedstoneEngine {
    * Chest, Trapped Chest, Barrel, Hopper, Dispenser, Dropper, Furnace, Blast Furnace, Smoker, Brewing Stand.
    */
   public getContainerState(x: number, y: number, z: number): ContainerState | null {
-    const bx = Math.floor(x);
-    const by = Math.floor(y);
-    const bz = Math.floor(z);
-    const id = this.world.getBlock(bx, by, bz);
-    const spec = getContainerSpec(id);
-    if (!spec) return null;
-
-    const slots = this.ensureContainerEntity(bx, by, bz, id);
-    const entity = this.world.getBlockEntity(bx, by, bz);
-    const state: ContainerState = {
-      kind: spec.kind,
-      pos: [bx, by, bz],
-      title: spec.title,
-      slots: slots.map((s) => ({ blockId: s.blockId, count: s.count })),
-    };
-
-    if (isFurnaceBlock(id) && entity) {
-      const f = entity.data as unknown as Partial<FurnaceBlockEntityData>;
-      state.burnTicks = typeof f.burnTicks === 'number' ? f.burnTicks : 0;
-      state.burnMaxTicks = typeof f.burnMaxTicks === 'number' ? f.burnMaxTicks : 0;
-      state.cookTicks = typeof f.cookTicks === 'number' ? f.cookTicks : 0;
-      state.cookMaxTicks =
-        typeof f.cookMaxTicks === 'number'
-          ? f.cookMaxTicks
-          : id === BlockId.FURNACE
-            ? 200
-            : 100;
-    } else if (id === BlockId.BREWING_STAND && entity) {
-      const b = entity.data as unknown as Partial<BrewingStandBlockEntityData>;
-      state.brewTicks = typeof b.brewTicks === 'number' ? b.brewTicks : 0;
-      state.fuel = typeof b.fuel === 'number' ? b.fuel : 0;
-    }
-
-    return state;
+    return this.containers.getContainerState(x, y, z);
   }
 
   /**
@@ -1870,66 +1721,9 @@ export class RedstoneEngine {
     const bx = Math.floor(x);
     const by = Math.floor(y);
     const bz = Math.floor(z);
-    const id = this.world.getBlock(bx, by, bz);
-    const spec = getContainerSpec(id);
-    if (!spec) return;
-
-    const normalized = createEmptySlots(spec.slotCount);
-    for (let i = 0; i < spec.slotCount && i < nextSlots.length; i++) {
-      const s = nextSlots[i];
-      if (s && s.blockId !== BlockId.AIR && s.count > 0) {
-        const maxStack = Math.max(1, getMaxStackSize(s.blockId));
-        normalized[i] = {
-          blockId: s.blockId,
-          count: Math.min(maxStack, Math.floor(s.count)),
-        };
-      }
-    }
-
-    const existing = this.world.getBlockEntity(bx, by, bz);
-    if (id === BlockId.HOPPER) {
-      this.activeHoppers.add(posKey(bx, by, bz));
-      const cooldown =
-        existing && typeof existing.data.cooldown === 'number' ? existing.data.cooldown : 0;
-      this.world.setBlockEntity(bx, by, bz, {
-        type: 'hopper',
-        data: { slots: normalized, cooldown },
-      });
-    } else if (isFurnaceBlock(id)) {
-      const prev = (existing?.data ?? {}) as Partial<FurnaceBlockEntityData>;
-      this.world.setBlockEntity(bx, by, bz, {
-        type: spec.kind,
-        data: {
-          slots: normalized,
-          burnTicks: typeof prev.burnTicks === 'number' ? prev.burnTicks : 0,
-          burnMaxTicks: typeof prev.burnMaxTicks === 'number' ? prev.burnMaxTicks : 0,
-          cookTicks: typeof prev.cookTicks === 'number' ? prev.cookTicks : 0,
-          cookMaxTicks:
-            typeof prev.cookMaxTicks === 'number'
-              ? prev.cookMaxTicks
-              : id === BlockId.FURNACE
-                ? 200
-                : 100,
-        },
-      });
-    } else if (id === BlockId.BREWING_STAND) {
-      const prev = (existing?.data ?? {}) as Partial<BrewingStandBlockEntityData>;
-      this.world.setBlockEntity(bx, by, bz, {
-        type: 'brewing_stand',
-        data: {
-          slots: normalized,
-          brewTicks: typeof prev.brewTicks === 'number' ? prev.brewTicks : 0,
-          fuel: typeof prev.fuel === 'number' ? prev.fuel : 0,
-        },
-      });
-    } else {
-      this.world.setBlockEntity(bx, by, bz, {
-        type: spec.kind,
-        data: { slots: normalized },
-      });
-    }
-
-    this.notifyContainerChanged(bx, by, bz);
+    this.runInBatch(() => {
+      this.containers.setContainerSlots(bx, by, bz, nextSlots);
+    });
   }
 
   /**
@@ -1941,38 +1735,7 @@ export class RedstoneEngine {
     y: number,
     z: number,
   ): Array<{ blockId: BlockId; count: number }> {
-    const bx = Math.floor(x);
-    const by = Math.floor(y);
-    const bz = Math.floor(z);
-    if (by < MIN_Y || by > MAX_Y) return [];
-
-    const id = this.world.getBlock(bx, by, bz);
-    const entity = this.world.getBlockEntity(bx, by, bz);
-    if (!entity) return [];
-
-    const drops: Array<{ blockId: BlockId; count: number }> = [];
-
-    if (isContainerBlock(id) && Array.isArray(entity.data.slots)) {
-      const slots = entity.data.slots as InventorySlot[];
-      for (let i = 0; i < slots.length; i++) {
-        const s = slots[i];
-        if (s && s.blockId !== BlockId.AIR && s.count > 0) {
-          drops.push({ blockId: s.blockId as BlockId, count: Math.floor(s.count) });
-        }
-      }
-    } else if (id === BlockId.JUKEBOX) {
-      const jb = entity.data as unknown as Partial<JukeboxBlockEntityData>;
-      if (typeof jb.recordId === 'number' && jb.recordId !== BlockId.AIR) {
-        drops.push({ blockId: jb.recordId as BlockId, count: 1 });
-      }
-    } else if (id === BlockId.LECTERN) {
-      const lec = entity.data as unknown as Partial<LecternBlockEntityData>;
-      if (lec.hasBook) {
-        drops.push({ blockId: BlockId.BOOK, count: 1 });
-      }
-    }
-
-    return drops;
+    return this.containers.getContainerSlotsForSpill(x, y, z);
   }
 
   /** Re-evaluates all Comparators reading `(x, y, z)` directly or through 1 conductive block. */
@@ -2005,13 +1768,7 @@ export class RedstoneEngine {
     const id = this.world.getBlock(bx, by, bz);
     const meta = this.world.getMeta(bx, by, bz);
 
-    const spec = getContainerSpec(id);
-    if (spec) {
-      const entity = this.world.getBlockEntity(bx, by, bz);
-      if (!entity || !Array.isArray(entity.data.slots)) return 0;
-      const slots = entity.data.slots as InventorySlot[];
-      return computeContainerSignalFromSlots(slots, spec.slotCount);
-    }
+    if (isContainerBlock(id)) return this.containers.getContainerSignal(bx, by, bz);
 
     switch (id) {
       case BlockId.LECTERN: {
@@ -2111,7 +1868,12 @@ export class RedstoneEngine {
     } else if (blockId === BlockId.REDSTONE_TORCH) {
       signal = isTorchLit(meta) ? 15 : 0;
       strongPower = signal;
-      const burned = (this.torchBurnoutUntil.get(posKey(bx, by, bz)) ?? 0) > this.scheduler.getCurrentTick();
+      const burned = this.delayed.isTorchBurnedOut(
+        bx,
+        by,
+        bz,
+        this.scheduler.getCurrentTick(),
+      );
       detail = burned ? '过载冷却中' : isTorchLit(meta) ? '点亮' : '熄灭';
     } else if (blockId === BlockId.LEVER) {
       signal = isLeverOn(meta) ? 15 : 0;
@@ -2221,11 +1983,7 @@ export class RedstoneEngine {
   }
 
   private enqueueCascade(positions: readonly Vec3[]): void {
-    for (let i = 0; i < positions.length; i++) {
-      const [x, y, z] = positions[i];
-      if (y < MIN_Y || y > MAX_Y) continue;
-      this.cascadeDirty.set(posKey(x, y, z), [x, y, z]);
-    }
+    this.network.enqueueCascade(positions);
   }
 
   /**
@@ -2233,290 +1991,11 @@ export class RedstoneEngine {
    * strictly within the locally affected region around `initialDirty`.
    */
   private solveNetwork(initialDirty: readonly Vec3[]): void {
-    this.enqueueCascade(initialDirty);
-    if (this.solvingNetwork) return;
-
-    this.solvingNetwork = true;
-    try {
-      let iter = 0;
-      while (this.cascadeDirty.size > 0 && iter < MAX_CASCADE_ITERATIONS) {
-        iter++;
-        const dirtyBatch = Array.from(this.cascadeDirty.values());
-        this.cascadeDirty.clear();
-        this.solveSinglePass(dirtyBatch);
-      }
-    } finally {
-      this.solvingNetwork = false;
-      this.cascadeDirty.clear();
-    }
-  }
-
-  private solveSinglePass(dirtySeeds: readonly Vec3[]): void {
-    const changedSolidStrong = new Map<string, Vec3>();
-    const changedPositions = new Map<string, Vec3>();
-    const dustMetaChanged = new Map<string, Vec3>();
-
-    const recordChanged = (x: number, y: number, z: number): void => {
-      if (y < MIN_Y || y > MAX_Y) return;
-      changedPositions.set(posKey(x, y, z), [x, y, z]);
-    };
-
-    for (let i = 0; i < dirtySeeds.length; i++) {
-      const [x, y, z] = dirtySeeds[i];
-      recordChanged(x, y, z);
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 1: Local Redstone Dust visual topology (`meta`) update in +-1 cube
-    // -----------------------------------------------------------------------
-    const localDustSeeds = new Map<string, Vec3>();
-    const localSolidCandidates = new Map<string, Vec3>();
-
-    for (let i = 0; i < dirtySeeds.length; i++) {
-      const [sx, sy, sz] = dirtySeeds[i];
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = sy + dy;
-        if (ny < MIN_Y || ny > MAX_Y) continue;
-        for (let dz = -1; dz <= 1; dz++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = sx + dx;
-            const nz = sz + dz;
-            const id = this.world.getBlock(nx, ny, nz);
-            if (id === BlockId.REDSTONE_DUST) {
-              const k = posKey(nx, ny, nz);
-              if (!localDustSeeds.has(k)) {
-                localDustSeeds.set(k, [nx, ny, nz]);
-              }
-            } else if (isRedstoneConductor(id)) {
-              const k = posKey(nx, ny, nz);
-              if (!localSolidCandidates.has(k)) {
-                localSolidCandidates.set(k, [nx, ny, nz]);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    for (const [key, [x, y, z]] of localDustSeeds) {
-      const nextMeta = this.computeDustMeta(x, y, z);
-      const prevMeta = this.world.getMeta(x, y, z);
-      if (nextMeta !== prevMeta) {
-        worldSetMeta(this.world, x, y, z, nextMeta);
-        dustMetaChanged.set(key, [x, y, z]);
-        recordChanged(x, y, z);
-        this.notifyObserversOfChange(x, y, z, 'dust_shape');
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 2: Strong Power recomputation on conductive solid blocks in +-1
-    // -----------------------------------------------------------------------
-    for (const [key, [x, y, z]] of localSolidCandidates) {
-      const oldByte = this.world.getPower(x, y, z);
-      const oldStrong = getStrongPower(oldByte);
-      const oldWeak = getWeakPower(oldByte);
-      const nextStrong = this.computeSolidStrongPower(x, y, z);
-      if (nextStrong !== oldStrong) {
-        worldSetPower(this.world, x, y, z, packSolidPower(oldWeak, nextStrong));
-        changedSolidStrong.set(key, [x, y, z]);
-        recordChanged(x, y, z);
-
-        // Any dust touching a solid block whose strong power changed enters dust BFS
-        for (let d = 0; d < 6; d++) {
-          const ax = x + DIR6_DX[d];
-          const ay = y + DIR6_DY[d];
-          const az = z + DIR6_DZ[d];
-          if (ay >= MIN_Y && ay <= MAX_Y && this.world.getBlock(ax, ay, az) === BlockId.REDSTONE_DUST) {
-            localDustSeeds.set(posKey(ax, ay, az), [ax, ay, az]);
-          }
-        }
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 3: Collect affected connected Redstone Dust set for clean reset
-    // -----------------------------------------------------------------------
-    const dustNodes = new Map<string, DustNode>();
-    const collectQueue: DustNode[] = [];
-
-    const addDustNode = (x: number, y: number, z: number): DustNode | null => {
-      if (y < MIN_Y || y > MAX_Y) return null;
-      if (dustNodes.size >= MAX_DUST_SOLVE_NODES) return null;
-      const k = posKey(x, y, z);
-      const existing = dustNodes.get(k);
-      if (existing) return existing;
-      if (this.world.getBlock(x, y, z) !== BlockId.REDSTONE_DUST) return null;
-      const node: DustNode = {
-        x,
-        y,
-        z,
-        key: k,
-        oldPower: getSignalPower(this.world.getPower(x, y, z)),
-        newPower: 0,
-      };
-      dustNodes.set(k, node);
-      return node;
-    };
-
-    for (const [, [x, y, z]] of localDustSeeds) {
-      const node = addDustNode(x, y, z);
-      if (node) collectQueue.push(node);
-    }
-
-    // Expand through any connected dust that previously carried signal > 0
-    // (guarantees zero ghost power when power sources disconnect or wires break)
-    let qHead = 0;
-    while (qHead < collectQueue.length && dustNodes.size < MAX_DUST_SOLVE_NODES) {
-      const cur = collectQueue[qHead++];
-      this.forEachConnectedDustNeighbor(cur.x, cur.y, cur.z, true, (nx, ny, nz) => {
-        const nk = posKey(nx, ny, nz);
-        if (dustNodes.has(nk)) return;
-        const nPow = getSignalPower(this.world.getPower(nx, ny, nz));
-        // Crawl through all previously-powered dust (plus 1-hop neighbors of powered dust)
-        if (nPow > 0 || cur.oldPower > 0) {
-          const nNode = addDustNode(nx, ny, nz);
-          if (nNode && nPow > 0) {
-            collectQueue.push(nNode);
-          }
-        }
-      });
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 4: Seed & Bucketed 15..1 BFS Relaxation for Redstone Dust
-    // -----------------------------------------------------------------------
-    const buckets: DustNode[][] = new Array(16);
-    for (let i = 0; i < 16; i++) buckets[i] = [];
-
-    for (const node of dustNodes.values()) {
-      let seed = this.computeDirectDustPower(node.x, node.y, node.z);
-
-      // Boundary check: external dust outside `dustNodes` that legally transmits into `node`
-      this.forEachIncomingDustNeighbor(node.x, node.y, node.z, (nx, ny, nz) => {
-        if (dustNodes.has(posKey(nx, ny, nz))) return;
-        const extPow = getSignalPower(this.world.getPower(nx, ny, nz));
-        if (extPow - 1 > seed) {
-          seed = extPow - 1;
-        }
-      });
-
-      if (seed > 0) {
-        node.newPower = seed;
-        buckets[seed].push(node);
-      }
-    }
-
-    // Propagate strictly from highest signal (15) down to 2 (single optimal O(V+E) pass)
-    for (let lvl = 15; lvl >= 2; lvl--) {
-      const bucket = buckets[lvl];
-      let bIdx = 0;
-      while (bIdx < bucket.length) {
-        const cur = bucket[bIdx++];
-        if (cur.newPower !== lvl) continue;
-
-        const nextLvl = lvl - 1;
-        this.forEachOutgoingDustNeighbor(cur.x, cur.y, cur.z, (nx, ny, nz) => {
-          const nk = posKey(nx, ny, nz);
-          let target = dustNodes.get(nk);
-          if (!target) {
-            const curExternalPow = getSignalPower(this.world.getPower(nx, ny, nz));
-            if (nextLvl <= curExternalPow) return;
-            target = addDustNode(nx, ny, nz) ?? undefined;
-            if (!target) return;
-          }
-          if (nextLvl > target.newPower) {
-            target.newPower = nextLvl;
-            buckets[nextLvl].push(target);
-          }
-        });
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 5: Commit changed Dust powers & gather Weak-Power solid candidates
-    // -----------------------------------------------------------------------
-    const weakSolidCandidates = new Map<string, Vec3>(localSolidCandidates);
-
-    const addAdjacentSolidsOfDust = (dx: number, dy: number, dz: number): void => {
-      // Block directly underneath dust
-      if (dy - 1 >= MIN_Y && isRedstoneConductor(this.world.getBlock(dx, dy - 1, dz))) {
-        weakSolidCandidates.set(posKey(dx, dy - 1, dz), [dx, dy - 1, dz]);
-      }
-      // 4 horizontal neighbors
-      for (let d = 0; d < 4; d++) {
-        const sx = dx + DIR4_DX[d];
-        const sz = dz + DIR4_DZ[d];
-        if (isRedstoneConductor(this.world.getBlock(sx, dy, sz))) {
-          weakSolidCandidates.set(posKey(sx, dy, sz), [sx, dy, sz]);
-        }
-      }
-    };
-
-    for (const node of dustNodes.values()) {
-      const metaChanged = dustMetaChanged.has(node.key);
-      if (node.newPower !== node.oldPower) {
-        worldSetPower(this.world, node.x, node.y, node.z, node.newPower);
-        recordChanged(node.x, node.y, node.z);
-        addAdjacentSolidsOfDust(node.x, node.y, node.z);
-        this.notifyObserversOfChange(node.x, node.y, node.z, 'dust_power');
-      } else if (metaChanged) {
-        addAdjacentSolidsOfDust(node.x, node.y, node.z);
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 6: Weak Power recomputation on affected conductive solid blocks
-    // -----------------------------------------------------------------------
-    for (const [, [x, y, z]] of weakSolidCandidates) {
-      if (!isRedstoneConductor(this.world.getBlock(x, y, z))) continue;
-      const oldByte = this.world.getPower(x, y, z);
-      const strong = getStrongPower(oldByte);
-      const oldWeak = getWeakPower(oldByte);
-      const nextWeak = this.computeSolidWeakPower(x, y, z);
-      if (nextWeak !== oldWeak) {
-        worldSetPower(this.world, x, y, z, packSolidPower(nextWeak, strong));
-        recordChanged(x, y, z);
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // Phase 7: Notify & Evaluate Reactive Components around all changed blocks
-    // -----------------------------------------------------------------------
-    const reactiveCandidates = new Map<string, Vec3>();
-    const markReactive = (rx: number, ry: number, rz: number): void => {
-      if (ry < MIN_Y || ry > MAX_Y) return;
-      reactiveCandidates.set(posKey(rx, ry, rz), [rx, ry, rz]);
-    };
-
-    for (const [, [cx, cy, cz]] of changedPositions) {
-      markReactive(cx, cy, cz);
-      for (let d = 0; d < 6; d++) {
-        markReactive(cx + DIR6_DX[d], cy + DIR6_DY[d], cz + DIR6_DZ[d]);
-      }
-      // Also check 1 block further down for upper door halves & 2 blocks horizontally for comparators
-      if (cy - 1 >= MIN_Y) {
-        const belowId = this.world.getBlock(cx, cy - 1, cz);
-        if (belowId === BlockId.IRON_DOOR || belowId === BlockId.OAK_DOOR) {
-          markReactive(cx, cy - 1, cz);
-        }
-      }
-      for (let d = 0; d < 4; d++) {
-        const x2 = cx + DIR4_DX[d] * 2;
-        const z2 = cz + DIR4_DZ[d] * 2;
-        if (this.world.getBlock(x2, cy, z2) === BlockId.COMPARATOR) {
-          markReactive(x2, cy, z2);
-        }
-      }
-    }
-
-    for (const [, [rx, ry, rz]] of reactiveCandidates) {
-      this.evaluateReactiveBlock(rx, ry, rz);
-    }
+    this.network.solveNetwork(initialDirty);
   }
 
   // =========================================================================
-  // Dust Topology & Directed Graph Edge Helpers
+  // Solver & Power Query Adapters
   // =========================================================================
 
   /**
@@ -2524,531 +2003,11 @@ export class RedstoneEngine {
    * each `0=none, 1=side, 2=up`) for `REDSTONE_DUST` at `(x, y, z)`.
    */
   public computeDustMeta(x: number, y: number, z: number): number {
-    const aboveSelfOpaque = y + 1 <= MAX_Y && isOpaque(this.world.getBlock(x, y + 1, z));
-    let n = DustConn.NONE;
-    let e = DustConn.NONE;
-    let s = DustConn.NONE;
-    let w = DustConn.NONE;
-
-    for (let d = 0; d < 4; d++) {
-      const nx = x + DIR4_DX[d];
-      const nz = z + DIR4_DZ[d];
-      const sideId = this.world.getBlock(nx, y, nz);
-      const sideMeta = this.world.getMeta(nx, y, nz);
-
-      let conn = DustConn.NONE;
-
-      // 1. Diagonal step-up onto adjacent solid block (blocked by opaque ceiling above self)
-      if (
-        !aboveSelfOpaque &&
-        isSolid(sideId) &&
-        y + 1 <= MAX_Y &&
-        this.world.getBlock(nx, y + 1, nz) === BlockId.REDSTONE_DUST
-      ) {
-        conn = DustConn.UP;
-      } else if (this.doesDustConnectHorizontally(sideId, sideMeta, d as DirH)) {
-        // 2. Direct horizontal connection
-        conn = DustConn.SIDE;
-      } else if (
-        // 3. Diagonal step-down to lower dust (blocked if adjacent side block is opaque)
-        !isOpaque(sideId) &&
-        y - 1 >= MIN_Y &&
-        this.world.getBlock(nx, y - 1, nz) === BlockId.REDSTONE_DUST
-      ) {
-        conn = DustConn.SIDE;
-      }
-
-      if (d === DirH.NORTH) n = conn;
-      else if (d === DirH.EAST) e = conn;
-      else if (d === DirH.SOUTH) s = conn;
-      else w = conn;
-    }
-
-    return packDustMeta(n, e, s, w);
+    return this.network.computeDustMeta(x, y, z);
   }
 
-  private doesDustConnectHorizontally(blockId: BlockId, meta: number, dirFromDust: DirH): boolean {
-    switch (blockId) {
-      case BlockId.REDSTONE_DUST:
-      case BlockId.REDSTONE_BLOCK:
-      case BlockId.REDSTONE_TORCH:
-      case BlockId.LEVER:
-      case BlockId.STONE_BUTTON:
-      case BlockId.OAK_BUTTON:
-      case BlockId.PRESSURE_PLATE:
-      case BlockId.OAK_PRESSURE_PLATE:
-      case BlockId.LIGHT_WEIGHTED_PRESSURE_PLATE:
-      case BlockId.HEAVY_WEIGHTED_PRESSURE_PLATE:
-      case BlockId.COMPARATOR:
-      case BlockId.LIGHTNING_ROD:
-      case BlockId.DAYLIGHT_DETECTOR:
-      case BlockId.TARGET:
-      case BlockId.TRAPPED_CHEST:
-      case BlockId.TRIPWIRE_HOOK:
-      case BlockId.DETECTOR_RAIL:
-      case BlockId.LECTERN:
-      case BlockId.SCULK_SENSOR:
-        return true;
-
-      case BlockId.REPEATER: {
-        // Dust connects ONLY to Repeater's front or rear, never its left/right sides
-        const repFacing = getRepeaterFacing(meta);
-        return repFacing === dirFromDust || repFacing === oppositeDirH(dirFromDust);
-      }
-
-      case BlockId.OBSERVER: {
-        // Dust connects ONLY to Observer's rear output face
-        const outFace = getObserverOutputFace(meta);
-        return outFace === (oppositeDirH(dirFromDust) as unknown as Dir6);
-      }
-
-      default:
-        return false;
-    }
-  }
-
-  /**
-   * Visits every Redstone Dust block that `(x, y, z)` can legally transmit signal TO:
-   * - Same Y horizontal neighbor
-   * - Step-UP `(nx, y + 1, nz)` if `(x, y + 1, z)` is NOT opaque
-   * - Step-DOWN `(nx, y - 1, nz)` if `(nx, y, nz)` is NOT opaque AND block directly under `(x, y, z)`
-   *   is conductive (`isRedstoneConductor`, implementing the classic transparent-glass upward-only diode!)
-   */
-  private forEachOutgoingDustNeighbor(
-    x: number,
-    y: number,
-    z: number,
-    visit: (nx: number, ny: number, nz: number) => void,
-  ): void {
-    const aboveSelfOpaque = y + 1 <= MAX_Y && isOpaque(this.world.getBlock(x, y + 1, z));
-    const canStepDown =
-      y - 1 >= MIN_Y && isRedstoneConductor(this.world.getBlock(x, y - 1, z));
-
-    for (let d = 0; d < 4; d++) {
-      const nx = x + DIR4_DX[d];
-      const nz = z + DIR4_DZ[d];
-      const sideId = this.world.getBlock(nx, y, nz);
-
-      if (sideId === BlockId.REDSTONE_DUST) {
-        visit(nx, y, nz);
-        continue;
-      }
-
-      if (!aboveSelfOpaque && y + 1 <= MAX_Y && this.world.getBlock(nx, y + 1, nz) === BlockId.REDSTONE_DUST) {
-        visit(nx, y + 1, nz);
-      }
-
-      if (
-        canStepDown &&
-        !isOpaque(sideId) &&
-        y - 1 >= MIN_Y &&
-        this.world.getBlock(nx, y - 1, nz) === BlockId.REDSTONE_DUST
-      ) {
-        visit(nx, y - 1, nz);
-      }
-    }
-  }
-
-  /**
-   * Visits every Redstone Dust block that can legally transmit signal INTO `(x, y, z)`.
-   */
-  private forEachIncomingDustNeighbor(
-    x: number,
-    y: number,
-    z: number,
-    visit: (nx: number, ny: number, nz: number) => void,
-  ): void {
-    const aboveSelfOpaque = y + 1 <= MAX_Y && isOpaque(this.world.getBlock(x, y + 1, z));
-
-    for (let d = 0; d < 4; d++) {
-      const nx = x + DIR4_DX[d];
-      const nz = z + DIR4_DZ[d];
-      const sideId = this.world.getBlock(nx, y, nz);
-
-      if (sideId === BlockId.REDSTONE_DUST) {
-        visit(nx, y, nz);
-        continue;
-      }
-
-      // Upper neighbor `(nx, y + 1, nz)` can send DOWN to `(x, y, z)` iff
-      // `(x, y + 1, z)` is not opaque AND `(nx, y, nz)` (under the upper dust!) is conductive!
-      if (
-        !aboveSelfOpaque &&
-        isRedstoneConductor(sideId) &&
-        y + 1 <= MAX_Y &&
-        this.world.getBlock(nx, y + 1, nz) === BlockId.REDSTONE_DUST
-      ) {
-        visit(nx, y + 1, nz);
-      }
-
-      // Lower neighbor `(nx, y - 1, nz)` can send UP to `(x, y, z)` iff
-      // `(nx, y, nz)` (directly above lower dust!) is NOT opaque!
-      if (
-        !isOpaque(sideId) &&
-        y - 1 >= MIN_Y &&
-        this.world.getBlock(nx, y - 1, nz) === BlockId.REDSTONE_DUST
-      ) {
-        visit(nx, y - 1, nz);
-      }
-    }
-  }
-
-  /** Visits union of outgoing (and optionally incoming) dust neighbors for component collection. */
-  private forEachConnectedDustNeighbor(
-    x: number,
-    y: number,
-    z: number,
-    includeIncoming: boolean,
-    visit: (nx: number, ny: number, nz: number) => void,
-  ): void {
-    this.forEachOutgoingDustNeighbor(x, y, z, visit);
-    if (includeIncoming) {
-      this.forEachIncomingDustNeighbor(x, y, z, visit);
-    }
-  }
-
-  // =========================================================================
-  // Strong Power, Weak Power & Direct Power Calculations
-  // =========================================================================
-
-  /**
-   * Computes Strong Power (`0..15`) injected into conductive solid block `(x, y, z)`:
-   * - Repeater pointing into `(x, y, z)` (15)
-   * - Comparator pointing into `(x, y, z)` (`1..15`)
-   * - Lit Redstone Torch directly BELOW `(x, y - 1, z)` (15)
-   * - ON Lever / Pressed Button / Powered Tripwire Hook attached to `(x, y, z)` (15)
-   * - Pressed Pressure Plate (`1..15`), active Detector Rail (15), pulsing Lectern (15),
-   *   open Trapped Chest (1), or active Sculk Sensor (`1..15`) directly ABOVE `(x, y + 1, z)`
-   * - Pulsing Observer outputting into `(x, y, z)` (15)
-   * - Energized Lightning Rod attached to `(x, y, z)` (15)
-   * - External strong power overrides / Phase 3 providers
-   */
-  private computeSolidStrongPower(x: number, y: number, z: number): number {
-    let maxStrong = this.externalStrongOverrides.get(posKey(x, y, z)) ?? 0;
-
-    for (let i = 0; i < this.externalProviders.length; i++) {
-      const p = this.externalProviders[i];
-      if (p.getStrongPowerInto) {
-        const v = p.getStrongPowerInto(x, y, z);
-        if (v > maxStrong) maxStrong = v;
-      }
-    }
-    if (maxStrong >= 15) return 15;
-
-    for (let d = 0; d < 6; d++) {
-      const nx = x + DIR6_DX[d];
-      const ny = y + DIR6_DY[d];
-      const nz = z + DIR6_DZ[d];
-      if (ny < MIN_Y || ny > MAX_Y) continue;
-
-      const nid = this.world.getBlock(nx, ny, nz);
-      const nmeta = this.world.getMeta(nx, ny, nz);
-      const dirIntoSelf = oppositeDir6(d);
-
-      switch (nid) {
-        case BlockId.REPEATER:
-          if (d < 4 && isRepeaterLit(nmeta) && (getRepeaterFacing(nmeta) as number) === dirIntoSelf) {
-            return 15;
-          }
-          break;
-
-        case BlockId.COMPARATOR:
-          if (d < 4 && isComparatorLit(nmeta) && (getComparatorFacing(nmeta) as number) === dirIntoSelf) {
-            const p = getSignalPower(this.world.getPower(nx, ny, nz));
-            if (p > maxStrong) maxStrong = p;
-          }
-          break;
-
-        case BlockId.REDSTONE_TORCH:
-          // Lit Redstone Torch strongly powers ONLY the solid block directly ABOVE it
-          if (d === Dir6.DOWN && isTorchLit(nmeta)) {
-            return 15;
-          }
-          break;
-
-        case BlockId.LEVER:
-          if (isLeverOn(nmeta) && getMountAttachDir6(getLeverMount(nmeta)) === dirIntoSelf) {
-            return 15;
-          }
-          break;
-
-        case BlockId.STONE_BUTTON:
-        case BlockId.OAK_BUTTON:
-          if (isButtonPressed(nmeta) && getMountAttachDir6(getButtonMount(nmeta)) === dirIntoSelf) {
-            return 15;
-          }
-          break;
-
-        case BlockId.PRESSURE_PLATE:
-        case BlockId.OAK_PRESSURE_PLATE:
-        case BlockId.LIGHT_WEIGHTED_PRESSURE_PLATE:
-        case BlockId.HEAVY_WEIGHTED_PRESSURE_PLATE:
-          if (d === Dir6.UP && isPlatePressed(nmeta)) {
-            const p = getSignalPower(this.world.getPower(nx, ny, nz)) || 15;
-            if (p > maxStrong) maxStrong = p;
-          }
-          break;
-
-        case BlockId.TRAPPED_CHEST:
-          if (d === Dir6.UP && this.openTrappedChests.has(posKey(nx, ny, nz))) {
-            if (1 > maxStrong) maxStrong = 1;
-          }
-          break;
-
-        case BlockId.TRIPWIRE_HOOK:
-          if (
-            d < 4 &&
-            isTripwireHookPowered(nmeta) &&
-            (oppositeDirH(getTripwireHookFacing(nmeta)) as number) === dirIntoSelf
-          ) {
-            return 15;
-          }
-          break;
-
-        case BlockId.DETECTOR_RAIL:
-          if (d === Dir6.UP && isRailPowered(nmeta)) {
-            return 15;
-          }
-          break;
-
-        case BlockId.LECTERN:
-          if (d === Dir6.UP && isLecternPulsing(nmeta)) {
-            return 15;
-          }
-          break;
-
-        case BlockId.SCULK_SENSOR:
-          if (d === Dir6.UP && isSculkSensorActive(nmeta)) {
-            const p = getSignalPower(this.world.getPower(nx, ny, nz));
-            if (p > maxStrong) maxStrong = p;
-          }
-          break;
-
-        case BlockId.OBSERVER:
-          if (isObserverPulsing(nmeta) && getObserverOutputFace(nmeta) === dirIntoSelf) {
-            return 15;
-          }
-          break;
-
-        case BlockId.LIGHTNING_ROD:
-          if (isLightningRodEnergized(nmeta) && getLightningRodAttachDir6(nmeta) === dirIntoSelf) {
-            return 15;
-          }
-          break;
-
-        default: {
-          const ext = this.getExternalDirectPower(nx, ny, nz, dirIntoSelf);
-          if (ext > maxStrong) maxStrong = ext;
-          break;
-        }
-      }
-    }
-
-    return maxStrong > 15 ? 15 : maxStrong;
-  }
-
-  /**
-   * Computes Weak Power (`0..15`) injected into conductive solid block `(x, y, z)`
-   * exclusively from Redstone Dust on top of it or horizontally pointing into it.
-   */
-  private computeSolidWeakPower(x: number, y: number, z: number): number {
-    let maxWeak = 0;
-
-    // 1. Dust sitting directly on top `(x, y + 1, z)`
-    if (y + 1 <= MAX_Y && this.world.getBlock(x, y + 1, z) === BlockId.REDSTONE_DUST) {
-      const p = getSignalPower(this.world.getPower(x, y + 1, z));
-      if (p > maxWeak) maxWeak = p;
-    }
-
-    // 2. Horizontally adjacent dust pointing INTO `(x, y, z)`
-    for (let d = 0; d < 4; d++) {
-      const nx = x + DIR4_DX[d];
-      const nz = z + DIR4_DZ[d];
-      if (this.world.getBlock(nx, y, nz) === BlockId.REDSTONE_DUST) {
-        const dMeta = this.world.getMeta(nx, y, nz);
-        const dirFromDustIntoSolid = oppositeDirH(d);
-        if (dustPointsInDir(dMeta, dirFromDustIntoSolid)) {
-          const p = getSignalPower(this.world.getPower(nx, y, nz));
-          if (p > maxWeak) maxWeak = p;
-        }
-      }
-    }
-
-    return maxWeak;
-  }
-
-  /**
-   * Computes the non-dust direct power seeding a `REDSTONE_DUST` block at `(x, y, z)`.
-   * Reads STRONG power from conductive solid blocks (NEVER weak power!) plus direct sources.
-   */
-  private computeDirectDustPower(x: number, y: number, z: number): number {
-    let maxPower = 0;
-    for (let d = 0; d < 6; d++) {
-      const nx = x + DIR6_DX[d];
-      const ny = y + DIR6_DY[d];
-      const nz = z + DIR6_DZ[d];
-      if (ny < MIN_Y || ny > MAX_Y) continue;
-      const p = this.getPowerEmittedInDir(nx, ny, nz, oppositeDir6(d), true);
-      if (p > maxPower) maxPower = p;
-      if (maxPower >= 15) return 15;
-    }
-    return maxPower;
-  }
-
-  /**
-   * Core power-emission query: returns signal `0..15` emitted by block `(sx, sy, sz)`
-   * in direction `dirToReceiver`.
-   * - When `forDust === true`: ignores dust-to-dust and reads ONLY STRONG power from solid blocks.
-   * - When `forDust === false`: reads BOTH strong and weak power from solid blocks, plus pointing dust.
-   */
-  private getPowerEmittedInDir(
-    sx: number,
-    sy: number,
-    sz: number,
-    dirToReceiver: Dir6,
-    forDust: boolean,
-  ): number {
-    if (sy < MIN_Y || sy > MAX_Y) return 0;
-
-    let ext = this.getExternalDirectPower(sx, sy, sz, dirToReceiver);
-    const id = this.world.getBlock(sx, sy, sz);
-    const meta = this.world.getMeta(sx, sy, sz);
-
-    let p = 0;
-    switch (id) {
-      case BlockId.REDSTONE_BLOCK:
-        p = 15;
-        break;
-
-      case BlockId.REDSTONE_DUST:
-        if (!forDust) {
-          if (dirToReceiver === Dir6.DOWN) {
-            p = getSignalPower(this.world.getPower(sx, sy, sz));
-          } else if (dirToReceiver < 4 && dustPointsInDir(meta, dirToReceiver as unknown as DirH)) {
-            p = getSignalPower(this.world.getPower(sx, sy, sz));
-          }
-        }
-        break;
-
-      case BlockId.REDSTONE_TORCH:
-        if (isTorchLit(meta)) {
-          // A lit torch powers all sides EXCEPT the block it is attached to
-          if (getMountAttachDir6(getTorchMount(meta)) !== dirToReceiver) {
-            p = 15;
-          }
-        }
-        break;
-
-      case BlockId.LEVER:
-        p = isLeverOn(meta) ? 15 : 0;
-        break;
-
-      case BlockId.STONE_BUTTON:
-      case BlockId.OAK_BUTTON:
-        p = isButtonPressed(meta) ? 15 : 0;
-        break;
-
-      case BlockId.PRESSURE_PLATE:
-      case BlockId.OAK_PRESSURE_PLATE:
-      case BlockId.LIGHT_WEIGHTED_PRESSURE_PLATE:
-      case BlockId.HEAVY_WEIGHTED_PRESSURE_PLATE:
-        p = isPlatePressed(meta) ? (getSignalPower(this.world.getPower(sx, sy, sz)) || 15) : 0;
-        break;
-
-      case BlockId.DAYLIGHT_DETECTOR:
-        p = getSignalPower(this.world.getPower(sx, sy, sz));
-        break;
-
-      case BlockId.TARGET: {
-        const byte = this.world.getPower(sx, sy, sz);
-        const solidPow = forDust ? getStrongPower(byte) : getEffectiveSolidPower(byte);
-        const targetPow = this.activeTargets.get(posKey(sx, sy, sz))?.power ?? 0;
-        p = targetPow > solidPow ? targetPow : solidPow;
-        break;
-      }
-
-      case BlockId.TRAPPED_CHEST:
-        p = this.openTrappedChests.has(posKey(sx, sy, sz)) ? 1 : 0;
-        break;
-
-      case BlockId.TRIPWIRE_HOOK:
-        p = isTripwireHookPowered(meta) ? 15 : 0;
-        break;
-
-      case BlockId.DETECTOR_RAIL:
-        p = isRailPowered(meta) ? 15 : 0;
-        break;
-
-      case BlockId.LECTERN:
-        p = isLecternPulsing(meta) ? 15 : 0;
-        break;
-
-      case BlockId.SCULK_SENSOR:
-        p = isSculkSensorActive(meta) ? getSignalPower(this.world.getPower(sx, sy, sz)) : 0;
-        break;
-
-      case BlockId.REPEATER:
-        if (isRepeaterLit(meta) && (getRepeaterFacing(meta) as number) === dirToReceiver) {
-          p = 15;
-        }
-        break;
-
-      case BlockId.COMPARATOR:
-        if (isComparatorLit(meta) && (getComparatorFacing(meta) as number) === dirToReceiver) {
-          p = getSignalPower(this.world.getPower(sx, sy, sz));
-        }
-        break;
-
-      case BlockId.OBSERVER:
-        if (isObserverPulsing(meta) && getObserverOutputFace(meta) === dirToReceiver) {
-          p = 15;
-        }
-        break;
-
-      case BlockId.LIGHTNING_ROD:
-        p = isLightningRodEnergized(meta) ? 15 : 0;
-        break;
-
-      default:
-        if (isRedstoneConductor(id)) {
-          const byte = this.world.getPower(sx, sy, sz);
-          p = forDust ? getStrongPower(byte) : getEffectiveSolidPower(byte);
-        }
-        break;
-    }
-
-    return p > ext ? p : ext;
-  }
-
-  private getExternalDirectPower(sx: number, sy: number, sz: number, dirToReceiver: Dir6): number {
-    let maxP = this.externalStrongOverrides.get(posKey(sx, sy, sz)) ?? 0;
-    for (let i = 0; i < this.externalProviders.length; i++) {
-      const prov = this.externalProviders[i];
-      if (prov.getDirectPower) {
-        const v = prov.getDirectPower(sx, sy, sz, dirToReceiver);
-        if (v > maxP) maxP = v;
-      }
-    }
-    return maxP > 15 ? 15 : maxP;
-  }
-
-  /**
-   * Computes total activation power (`0..15`) received by a mechanism at `(x, y, z)`
-   * from its 6 neighbors (optionally skipping `skipDir`, e.g. Piston front face).
-   */
   private getReceivedMechanismPower(x: number, y: number, z: number, skipDir: Dir6 | -1 = -1): number {
-    let maxP = 0;
-    for (let d = 0; d < 6; d++) {
-      if (d === skipDir) continue;
-      const nx = x + DIR6_DX[d];
-      const ny = y + DIR6_DY[d];
-      const nz = z + DIR6_DZ[d];
-      if (ny < MIN_Y || ny > MAX_Y) continue;
-      const p = this.getPowerEmittedInDir(nx, ny, nz, oppositeDir6(d), false);
-      if (p > maxP) maxP = p;
-      if (maxP >= 15) return 15;
-    }
-    return maxP;
+    return this.network.getReceivedMechanismPower(x, y, z, skipDir);
   }
 
   // =========================================================================
@@ -3057,20 +2016,8 @@ export class RedstoneEngine {
 
   private evaluateReactiveBlock(x: number, y: number, z: number): void {
     const id = this.world.getBlock(x, y, z);
+    if (this.delayed.evaluateReactiveBlock(x, y, z, id)) return;
     switch (id) {
-      case BlockId.REDSTONE_TORCH:
-        this.evaluateTorch(x, y, z);
-        break;
-      case BlockId.REPEATER:
-        this.evaluateRepeater(x, y, z);
-        break;
-      case BlockId.COMPARATOR:
-        this.evaluateComparator(x, y, z);
-        break;
-      case BlockId.REDSTONE_LAMP:
-      case BlockId.REDSTONE_LAMP_LIT:
-        this.evaluateLamp(x, y, z, id);
-        break;
       case BlockId.PISTON:
       case BlockId.STICKY_PISTON:
         this.evaluatePiston(x, y, z);
@@ -3090,7 +2037,7 @@ export class RedstoneEngine {
         this.evaluateNoteBlock(x, y, z);
         break;
       case BlockId.HOPPER:
-        this.evaluateHopper(x, y, z);
+        this.containers.evaluateHopper(x, y, z);
         break;
       case BlockId.TNT:
         this.evaluateTnt(x, y, z);
@@ -3108,429 +2055,17 @@ export class RedstoneEngine {
     }
   }
 
-  // --- Redstone Torch ---
-
-  private isTorchAttachedPowered(x: number, y: number, z: number, meta: number): boolean {
-    const [ax, ay, az] = this.getAttachedPos(x, y, z, getTorchMount(meta));
-    if (ay < MIN_Y || ay > MAX_Y) return false;
-    const aid = this.world.getBlock(ax, ay, az);
-    if (aid === BlockId.REDSTONE_BLOCK) return true;
-    if (isRedstoneConductor(aid)) {
-      return getEffectiveSolidPower(this.world.getPower(ax, ay, az)) > 0;
-    }
-    return this.isExternalPowerSource(ax, ay, az);
-  }
-
-  private evaluateTorch(x: number, y: number, z: number): void {
-    const meta = this.world.getMeta(x, y, z);
-    const curLit = isTorchLit(meta);
-    const curTick = this.scheduler.getCurrentTick();
-    const burnoutUntil = this.torchBurnoutUntil.get(posKey(x, y, z)) ?? 0;
-
-    if (burnoutUntil > curTick) {
-      // Remain OFF while burned out
-      return;
-    }
-
-    const shouldBeLit = !this.isTorchAttachedPowered(x, y, z, meta);
-    if (shouldBeLit !== curLit) {
-      this.scheduleDeduped(x, y, z, REDSTONE_TICK_GT, BlockId.REDSTONE_TORCH, PRIORITY_NORMAL, 'torch');
-    }
-  }
-
-  private executeTorchTick(x: number, y: number, z: number, currentTick: number, isRecovery: boolean): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.REDSTONE_TORCH) return;
-    const meta = this.world.getMeta(x, y, z);
-    const key = posKey(x, y, z);
-
-    if (isRecovery) {
-      const until = this.torchBurnoutUntil.get(key) ?? 0;
-      if (until > currentTick) return;
-      this.torchBurnoutUntil.delete(key);
-      this.torchToggleHistory.delete(key);
-    } else {
-      const until = this.torchBurnoutUntil.get(key) ?? 0;
-      if (until > currentTick) return;
-    }
-
-    const curLit = isTorchLit(meta);
-    const shouldBeLit = !this.isTorchAttachedPowered(x, y, z, meta);
-    if (shouldBeLit === curLit) return;
-
-    // Burnout check on toggle: > 8 toggles within a rolling 60-game-tick window
-    if (!isRecovery) {
-      let history = this.torchToggleHistory.get(key);
-      if (!history) {
-        history = [];
-        this.torchToggleHistory.set(key, history);
-      }
-      const cutoff = currentTick - TORCH_BURNOUT_WINDOW_TICKS;
-      while (history.length > 0 && history[0] < cutoff) {
-        history.shift();
-      }
-      history.push(currentTick);
-
-      if (history.length > TORCH_BURNOUT_MAX_TOGGLES) {
-        // Trigger temporary 60-tick burnout: force OFF, emit smoke + hiss, schedule clean recovery
-        this.torchBurnoutUntil.set(key, currentTick + TORCH_BURNOUT_COOLDOWN_TICKS);
-        history.length = 0;
-
-        if (curLit) {
-          worldSetMeta(this.world, x, y, z, setTorchLit(meta, false));
-          worldSetPower(this.world, x, y, z, 0);
-          this.notifyObserversOfChange(x, y, z, 'torch_burnout');
-          this.enqueueCascade([[x, y, z], [x, y + 1, z]]);
-        }
-        this.sound?.playTorchBurnout();
-        this.callbacks.onBurnoutSmoke?.([x + 0.5, y + 0.75, z + 0.5]);
-        this.scheduleDeduped(
-          x,
-          y,
-          z,
-          TORCH_BURNOUT_COOLDOWN_TICKS,
-          BlockId.REDSTONE_TORCH,
-          PRIORITY_NORMAL,
-          'torch_recover',
-        );
-        return;
-      }
-    }
-
-    // Normal state flip
-    worldSetMeta(this.world, x, y, z, setTorchLit(meta, shouldBeLit));
-    worldSetPower(this.world, x, y, z, shouldBeLit ? 15 : 0);
-    this.notifyObserversOfChange(x, y, z, shouldBeLit ? 'torch_on' : 'torch_off');
-    this.enqueueCascade([[x, y, z], [x, y + 1, z]]);
-  }
-
-  // --- Repeater ---
-
-  private isSideDiodePowering(x: number, y: number, z: number, dirIntoTarget: DirH): boolean {
-    const id = this.world.getBlock(x, y, z);
-    if (id === BlockId.REPEATER) {
-      const m = this.world.getMeta(x, y, z);
-      return isRepeaterLit(m) && getRepeaterFacing(m) === dirIntoTarget;
-    }
-    if (id === BlockId.COMPARATOR) {
-      const m = this.world.getMeta(x, y, z);
-      return (
-        isComparatorLit(m) &&
-        getComparatorFacing(m) === dirIntoTarget &&
-        getSignalPower(this.world.getPower(x, y, z)) > 0
-      );
-    }
-    return false;
-  }
-
-  private computeRepeaterLocked(x: number, y: number, z: number, facing: DirH): boolean {
-    const left = leftDirH(facing);
-    const right = rightDirH(facing);
-    return (
-      this.isSideDiodePowering(x + DIR4_DX[left], y, z + DIR4_DZ[left], right) ||
-      this.isSideDiodePowering(x + DIR4_DX[right], y, z + DIR4_DZ[right], left)
-    );
-  }
-
-  private getRepeaterRearPower(x: number, y: number, z: number, facing: DirH): number {
-    const back = oppositeDirH(facing);
-    return this.getPowerEmittedInDir(
-      x + DIR4_DX[back],
-      y,
-      z + DIR4_DZ[back],
-      facing as unknown as Dir6,
-      false,
-    );
-  }
-
-  private isFrontDiode(x: number, y: number, z: number, facing: DirH): boolean {
-    const fid = this.world.getBlock(x + DIR4_DX[facing], y, z + DIR4_DZ[facing]);
-    return fid === BlockId.REPEATER || fid === BlockId.COMPARATOR;
-  }
-
-  private evaluateRepeater(x: number, y: number, z: number): void {
-    const meta = this.world.getMeta(x, y, z);
-    const facing = getRepeaterFacing(meta);
-    const wasLocked = isRepeaterLocked(meta);
-    const isLockedNow = this.computeRepeaterLocked(x, y, z, facing);
-
-    if (isLockedNow !== wasLocked) {
-      const nextMeta = packRepeaterMeta(
-        facing,
-        getRepeaterDelayIdx(meta),
-        isRepeaterLit(meta),
-        isLockedNow,
-      );
-      worldSetMeta(this.world, x, y, z, nextMeta);
-      this.notifyObserversOfChange(x, y, z, isLockedNow ? 'repeater_lock' : 'repeater_unlock');
-    }
-
-    // Locked repeaters freeze output completely until side power drops
-    if (isLockedNow) return;
-
-    const curLit = isRepeaterLit(meta);
-    const shouldBeLit = this.getRepeaterRearPower(x, y, z, facing) > 0;
-    if (shouldBeLit !== curLit) {
-      const delay = getRepeaterDelayTicks(meta);
-      const priority = this.isFrontDiode(x, y, z, facing)
-        ? PRIORITY_DIODE_INTO_DIODE
-        : shouldBeLit
-          ? PRIORITY_DIODE_ON
-          : PRIORITY_DIODE_OFF;
-      this.scheduleDeduped(x, y, z, delay, BlockId.REPEATER, priority, 'repeater');
-    }
-  }
-
-  private executeRepeaterTick(x: number, y: number, z: number): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.REPEATER) return;
-    const meta = this.world.getMeta(x, y, z);
-    const facing = getRepeaterFacing(meta);
-
-    if (this.computeRepeaterLocked(x, y, z, facing)) {
-      if (!isRepeaterLocked(meta)) {
-        worldSetMeta(
-          this.world,
-          x,
-          y,
-          z,
-          packRepeaterMeta(facing, getRepeaterDelayIdx(meta), isRepeaterLit(meta), true),
-        );
-      }
-      return;
-    }
-
-    const curLit = isRepeaterLit(meta);
-    const rearPowered = this.getRepeaterRearPower(x, y, z, facing) > 0;
-    const delay = getRepeaterDelayTicks(meta);
-    const frontPos: Vec3 = [x + DIR4_DX[facing], y, z + DIR4_DZ[facing]];
-
-    if (curLit) {
-      if (!rearPowered) {
-        const nextMeta = packRepeaterMeta(facing, getRepeaterDelayIdx(meta), false, false);
-        worldSetMeta(this.world, x, y, z, nextMeta);
-        worldSetPower(this.world, x, y, z, 0);
-        this.notifyObserversOfChange(x, y, z, 'repeater_off');
-        this.enqueueCascade([[x, y, z], frontPos]);
-      }
-    } else {
-      // Classic pulse preservation: once scheduled to turn ON, always emit a pulse of length `delay`
-      const nextMeta = packRepeaterMeta(facing, getRepeaterDelayIdx(meta), true, false);
-      worldSetMeta(this.world, x, y, z, nextMeta);
-      worldSetPower(this.world, x, y, z, 15);
-      this.notifyObserversOfChange(x, y, z, 'repeater_on');
-      this.enqueueCascade([[x, y, z], frontPos]);
-
-      if (!rearPowered) {
-        const priority = this.isFrontDiode(x, y, z, facing)
-          ? PRIORITY_DIODE_INTO_DIODE
-          : PRIORITY_DIODE_OFF;
-        this.scheduleDeduped(x, y, z, delay, BlockId.REPEATER, priority, 'repeater');
-      }
-    }
-  }
-
-  // --- Comparator ---
-
-  private getComparatorSidePower(x: number, y: number, z: number, dirIntoComp: DirH): number {
-    const id = this.world.getBlock(x, y, z);
-    switch (id) {
-      case BlockId.REDSTONE_DUST:
-        return getSignalPower(this.world.getPower(x, y, z));
-      case BlockId.REDSTONE_BLOCK:
-        return 15;
-      case BlockId.REPEATER: {
-        const m = this.world.getMeta(x, y, z);
-        return isRepeaterLit(m) && getRepeaterFacing(m) === dirIntoComp ? 15 : 0;
-      }
-      case BlockId.COMPARATOR: {
-        const m = this.world.getMeta(x, y, z);
-        return isComparatorLit(m) && getComparatorFacing(m) === dirIntoComp
-          ? getSignalPower(this.world.getPower(x, y, z))
-          : 0;
-      }
-      default:
-        return 0;
-    }
-  }
-
-  private computeComparatorOutput(x: number, y: number, z: number, meta: number): number {
-    const facing = getComparatorFacing(meta);
-    const back = oppositeDirH(facing);
-    const bx1 = x + DIR4_DX[back];
-    const bz1 = z + DIR4_DZ[back];
-    const backId1 = this.world.getBlock(bx1, y, bz1);
-
-    // 1. Rear signal (direct redstone, direct comparator-readable block, or container behind 1 conductive solid block)
-    let rear = this.getPowerEmittedInDir(bx1, y, bz1, facing as unknown as Dir6, false);
-    if (backId1 === BlockId.SCULK_SENSOR) {
-      // Authentic MC 1.17: Comparator reading a Sculk Sensor directly outputs its vibration frequency (1..15)
-      rear = this.getContainerSignal(bx1, y, bz1);
-    } else if (this.isComparatorReadable(backId1)) {
-      const c1 = this.getContainerSignal(bx1, y, bz1);
-      if (c1 > rear) rear = c1;
-    } else if (rear < 15 && isRedstoneConductor(backId1)) {
-      const bx2 = bx1 + DIR4_DX[back];
-      const bz2 = bz1 + DIR4_DZ[back];
-      const backId2 = this.world.getBlock(bx2, y, bz2);
-      if (this.isComparatorReadable(backId2)) {
-        const c2 = this.getContainerSignal(bx2, y, bz2);
-        if (c2 > rear) rear = c2;
-      }
-    }
-
-    // 2. Side signal (max of left/right dust, repeater, comparator, or redstone block)
-    const left = leftDirH(facing);
-    const right = rightDirH(facing);
-    const sideL = this.getComparatorSidePower(x + DIR4_DX[left], y, z + DIR4_DZ[left], right);
-    const sideR = this.getComparatorSidePower(x + DIR4_DX[right], y, z + DIR4_DZ[right], left);
-    const side = sideL > sideR ? sideL : sideR;
-
-    // 3. Compare vs Subtract output
-    if (isComparatorSubtract(meta)) {
-      return rear > side ? rear - side : 0;
-    }
-    return rear >= side ? rear : 0;
-  }
-
-  private evaluateComparator(x: number, y: number, z: number): void {
-    const meta = this.world.getMeta(x, y, z);
-    const facing = getComparatorFacing(meta);
-    const curOut = isComparatorLit(meta) ? getSignalPower(this.world.getPower(x, y, z)) : 0;
-    const targetOut = this.computeComparatorOutput(x, y, z, meta);
-
-    if (targetOut !== curOut) {
-      const priority = this.isFrontDiode(x, y, z, facing)
-        ? PRIORITY_DIODE_INTO_DIODE
-        : targetOut === 0
-          ? PRIORITY_DIODE_OFF
-          : PRIORITY_DIODE_ON;
-      this.scheduleDeduped(x, y, z, REDSTONE_TICK_GT, BlockId.COMPARATOR, priority, 'comparator');
-    }
-  }
-
-  private executeComparatorTick(x: number, y: number, z: number): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.COMPARATOR) return;
-    const meta = this.world.getMeta(x, y, z);
-    const facing = getComparatorFacing(meta);
-    const curOut = isComparatorLit(meta) ? getSignalPower(this.world.getPower(x, y, z)) : 0;
-    const targetOut = this.computeComparatorOutput(x, y, z, meta);
-
-    if (targetOut === curOut) return;
-
-    const nextMeta = packComparatorMeta(facing, isComparatorSubtract(meta), targetOut > 0);
-    worldSetMeta(this.world, x, y, z, nextMeta);
-    worldSetPower(this.world, x, y, z, targetOut);
-    this.notifyObserversOfChange(x, y, z, 'comparator_out');
-    this.enqueueCascade([
-      [x, y, z],
-      [x + DIR4_DX[facing], y, z + DIR4_DZ[facing]],
-    ]);
-  }
-
   private notifyComparatorsOfContainer(cx: number, cy: number, cz: number): void {
-    for (let d = 0; d < 4; d++) {
-      // Directly adjacent Comparator
-      const x1 = cx + DIR4_DX[d];
-      const z1 = cz + DIR4_DZ[d];
-      const id1 = this.world.getBlock(x1, cy, z1);
-      if (id1 === BlockId.COMPARATOR) {
-        this.evaluateComparator(x1, cy, z1);
-      } else if (isRedstoneConductor(id1)) {
-        // Comparator reading through 1 conductive solid block
-        const x2 = x1 + DIR4_DX[d];
-        const z2 = z1 + DIR4_DZ[d];
-        if (this.world.getBlock(x2, cy, z2) === BlockId.COMPARATOR) {
-          this.evaluateComparator(x2, cy, z2);
-        }
-      }
-    }
+    this.delayed.notifyComparatorsOfContainer(cx, cy, cz);
   }
 
-  // --- Observer ---
-
-  private notifyObserversOfChange(x: number, y: number, z: number, _reason: string): void {
-    for (let d = 0; d < 6; d++) {
-      const ox = x + DIR6_DX[d];
-      const oy = y + DIR6_DY[d];
-      const oz = z + DIR6_DZ[d];
-      if (oy < MIN_Y || oy > MAX_Y) continue;
-      if (this.world.getBlock(ox, oy, oz) !== BlockId.OBSERVER) continue;
-
-      const oMeta = this.world.getMeta(ox, oy, oz);
-      // Observer triggers iff its front detection face points at `(x, y, z)`
-      if (getObserverDetectFace(oMeta) === oppositeDir6(d)) {
-        if (!isObserverPulsing(oMeta)) {
-          this.scheduleDeduped(ox, oy, oz, REDSTONE_TICK_GT, BlockId.OBSERVER, PRIORITY_NORMAL, 'observer_on');
-        }
-      }
-    }
-  }
-
-  private executeObserverOn(x: number, y: number, z: number): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.OBSERVER) return;
-    const meta = this.world.getMeta(x, y, z);
-    if (isObserverPulsing(meta)) return;
-
-    worldSetMeta(this.world, x, y, z, setObserverPulsing(meta, true));
-    worldSetPower(this.world, x, y, z, 15);
-    this.scheduleDeduped(x, y, z, REDSTONE_TICK_GT, BlockId.OBSERVER, PRIORITY_NORMAL, 'observer_off');
-    this.notifyObserversOfChange(x, y, z, 'observer_pulse_on');
-
-    const out = getObserverOutputFace(meta);
-    this.enqueueCascade([
-      [x, y, z],
-      [x + DIR6_DX[out], y + DIR6_DY[out], z + DIR6_DZ[out]],
-    ]);
-  }
-
-  private executeObserverOff(x: number, y: number, z: number): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.OBSERVER) return;
-    const meta = this.world.getMeta(x, y, z);
-    if (!isObserverPulsing(meta)) return;
-
-    worldSetMeta(this.world, x, y, z, setObserverPulsing(meta, false));
-    worldSetPower(this.world, x, y, z, 0);
-    this.notifyObserversOfChange(x, y, z, 'observer_pulse_off');
-
-    const out = getObserverOutputFace(meta);
-    this.enqueueCascade([
-      [x, y, z],
-      [x + DIR6_DX[out], y + DIR6_DY[out], z + DIR6_DZ[out]],
-    ]);
-  }
-
-  // --- Redstone Lamp ---
-
-  private evaluateLamp(x: number, y: number, z: number, currentId: BlockId): void {
-    const powered = this.getReceivedMechanismPower(x, y, z) > 0;
-    if (powered) {
-      if (currentId === BlockId.REDSTONE_LAMP) {
-        const curPowByte = this.world.getPower(x, y, z);
-        worldSetBlock(this.world, x, y, z, BlockId.REDSTONE_LAMP_LIT, 0);
-        // Preserve conductive solid strong/weak power byte across ID swap
-        worldSetPower(this.world, x, y, z, curPowByte);
-        this.notifyObserversOfChange(x, y, z, 'lamp_on');
-      }
-    } else if (currentId === BlockId.REDSTONE_LAMP_LIT) {
-      this.scheduleDeduped(
-        x,
-        y,
-        z,
-        LAMP_OFF_DELAY_TICKS,
-        BlockId.REDSTONE_LAMP_LIT,
-        PRIORITY_LAMP_OFF,
-        'lamp_off',
-      );
-    }
-  }
-
-  private executeLampOff(x: number, y: number, z: number): void {
-    if (this.world.getBlock(x, y, z) !== BlockId.REDSTONE_LAMP_LIT) return;
-    if (this.getReceivedMechanismPower(x, y, z) > 0) return;
-
-    const curPowByte = this.world.getPower(x, y, z);
-    worldSetBlock(this.world, x, y, z, BlockId.REDSTONE_LAMP, 0);
-    worldSetPower(this.world, x, y, z, curPowByte);
-    this.notifyObserversOfChange(x, y, z, 'lamp_off');
+  private notifyObserversOfChange(
+    x: number,
+    y: number,
+    z: number,
+    reason: string,
+  ): void {
+    this.delayed.notifyObserversOfChange(x, y, z, reason);
   }
 
   // --- Pistons & Sticky Pistons ---
@@ -3614,8 +2149,7 @@ export class RedstoneEngine {
     const key = posKey(bx, by, bz);
 
     if (prevBlockId === BlockId.REDSTONE_TORCH) {
-      this.torchToggleHistory.delete(key);
-      this.torchBurnoutUntil.delete(key);
+      this.delayed.clearTorchState(bx, by, bz);
       dirty.push([bx, by + 1, bz]);
     } else if (prevBlockId === BlockId.LEVER) {
       dirty.push(this.getAttachedPos(bx, by, bz, getLeverMount(prevMeta)));
@@ -3801,7 +2335,7 @@ export class RedstoneEngine {
     blockId: BlockId.DISPENSER | BlockId.DROPPER,
     dir6: Dir6,
   ): void {
-    const slots = this.ensureContainerEntity(x, y, z, blockId);
+    const slots = this.containers.ensureContainerEntity(x, y, z, blockId);
     const nonEmpty: number[] = [];
     for (let i = 0; i < DISPENSER_SLOT_COUNT && i < slots.length; i++) {
       const s = slots[i];
@@ -3828,8 +2362,15 @@ export class RedstoneEngine {
       if (ty >= MIN_Y && ty <= MAX_Y) {
         const targetId = this.world.getBlock(tx, ty, tz);
         if (isContainerBlock(targetId)) {
-          const targetSlots = this.ensureContainerEntity(tx, ty, tz, targetId);
-          if (this.insertOneItemIntoContainer(targetId, targetSlots, itemId, dir6)) {
+          const targetSlots = this.containers.ensureContainerEntity(tx, ty, tz, targetId);
+          if (
+            this.containers.insertOneItemIntoContainer(
+              targetId,
+              targetSlots,
+              itemId,
+              dir6,
+            )
+          ) {
             chosen.count -= 1;
             if (chosen.count <= 0) {
               chosen.blockId = BlockId.AIR;
@@ -3842,8 +2383,8 @@ export class RedstoneEngine {
 
             this.notifyComparatorsOfContainer(x, y, z);
             this.notifyComparatorsOfContainer(tx, ty, tz);
-            this.emitContainerUpdated(x, y, z, blockId, slots);
-            this.emitContainerUpdated(tx, ty, tz, targetId, targetSlots);
+            this.containers.emitContainerUpdated(x, y, z, blockId, slots);
+            this.containers.emitContainerUpdated(tx, ty, tz, targetId, targetSlots);
             this.sound?.playClick(true);
           } else {
             // Facing container is full: fail cleanly without spilling into world
@@ -3867,7 +2408,12 @@ export class RedstoneEngine {
           chosen.count = 0;
         }
         if (result?.replacementItemId !== undefined) {
-          this.insertOneItemIntoContainer(blockId, slots, result.replacementItemId, Dir6.DOWN);
+          this.containers.insertOneItemIntoContainer(
+            blockId,
+            slots,
+            result.replacementItemId,
+            Dir6.DOWN,
+          );
         }
       }
     }
@@ -3875,7 +2421,7 @@ export class RedstoneEngine {
     const srcBe = this.world.getBlockEntity(x, y, z);
     if (srcBe) this.world.setBlockEntity(x, y, z, srcBe);
     this.notifyComparatorsOfContainer(x, y, z);
-    this.emitContainerUpdated(x, y, z, blockId, slots);
+    this.containers.emitContainerUpdated(x, y, z, blockId, slots);
     this.sound?.playClick(true);
   }
 
@@ -4000,379 +2546,6 @@ export class RedstoneEngine {
     this.callbacks.onNoteParticle?.([x + 0.5, y + 1.15, z + 0.5], pitch);
   }
 
-  // --- Hopper & Full MC 1.17 Container Transfer Routing ---
-
-  private evaluateHopper(x: number, y: number, z: number): void {
-    this.activeHoppers.add(posKey(x, y, z));
-    const meta = this.world.getMeta(x, y, z);
-    const powered = this.getReceivedMechanismPower(x, y, z) > 0;
-    const wasLocked = isHopperLocked(meta);
-
-    if (powered !== wasLocked) {
-      worldSetMeta(this.world, x, y, z, setHopperLocked(meta, powered));
-      worldSetPower(this.world, x, y, z, powered ? 15 : 0);
-      this.notifyObserversOfChange(x, y, z, powered ? 'hopper_lock' : 'hopper_unlock');
-    }
-  }
-
-  private tickHoppersInternal(_currentTick: number): void {
-    if (this.activeHoppers.size === 0) return;
-
-    const keys = Array.from(this.activeHoppers);
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      const [x, y, z] = parsePosKey(key);
-      if (this.world.isLoaded && !this.world.isLoaded(x, y, z)) continue;
-
-      if (this.world.getBlock(x, y, z) !== BlockId.HOPPER) {
-        this.activeHoppers.delete(key);
-        continue;
-      }
-
-      const meta = this.world.getMeta(x, y, z);
-      const locked = isHopperLocked(meta);
-      const slots = this.ensureContainerEntity(x, y, z, BlockId.HOPPER);
-      const entity = this.world.getBlockEntity(x, y, z)!;
-      let cooldown = typeof entity.data.cooldown === 'number' ? entity.data.cooldown : 0;
-
-      if (cooldown > 0) {
-        cooldown--;
-        entity.data.cooldown = cooldown;
-        if (cooldown > 0) continue;
-      }
-
-      if (locked) continue;
-
-      let transferred = false;
-
-      // 1. Push 1 item from Hopper into ANY supported container in output direction (Down/N/E/S/W)
-      const outDir = getHopperOutputDir(meta);
-      const tx = x + DIR6_DX[outDir];
-      const ty = y + DIR6_DY[outDir];
-      const tz = z + DIR6_DZ[outDir];
-      if (ty >= MIN_Y && ty <= MAX_Y) {
-        const targetId = this.world.getBlock(tx, ty, tz);
-        if (isContainerBlock(targetId)) {
-          const targetSlots = this.ensureContainerEntity(tx, ty, tz, targetId);
-          if (this.transferOneItemIntoContainer(slots, targetId, targetSlots, outDir)) {
-            transferred = true;
-            if (targetId === BlockId.HOPPER) {
-              this.activeHoppers.add(posKey(tx, ty, tz));
-              const targetBe = this.world.getBlockEntity(tx, ty, tz)!;
-              const prevCd = typeof targetBe.data.cooldown === 'number' ? targetBe.data.cooldown : 0;
-              // Prevent single-tick multi-hopper item teleportation & preserve exact 8-tick clock cadence
-              targetBe.data.cooldown = Math.max(prevCd, HOPPER_TRANSFER_COOLDOWN_TICKS);
-              this.world.setBlockEntity(tx, ty, tz, targetBe);
-            } else {
-              const targetBe = this.world.getBlockEntity(tx, ty, tz)!;
-              this.world.setBlockEntity(tx, ty, tz, targetBe);
-            }
-            this.notifyComparatorsOfContainer(tx, ty, tz);
-            this.emitContainerUpdated(tx, ty, tz, targetId, targetSlots);
-          }
-        }
-      }
-
-      // 2. Pull 1 item from container directly ABOVE `(x, y + 1, z)`, OR pull dropped 3D ItemEntity!
-      if (y + 1 <= MAX_Y) {
-        const srcId = this.world.getBlock(x, y + 1, z);
-        if (isContainerBlock(srcId)) {
-          const srcSlots = this.ensureContainerEntity(x, y + 1, z, srcId);
-          const srcEntity = this.world.getBlockEntity(x, y + 1, z);
-          if (this.pullOneItemFromContainer(srcId, srcSlots, srcEntity, slots)) {
-            transferred = true;
-            if (srcEntity) {
-              this.world.setBlockEntity(x, y + 1, z, srcEntity);
-            }
-            this.notifyComparatorsOfContainer(x, y + 1, z);
-            this.emitContainerUpdated(x, y + 1, z, srcId, srcSlots);
-          }
-        } else if (this.callbacks.onPullItemEntity) {
-          // Unlocked hopper with no container above: suck up dropped ItemEntities!
-          const canAcceptItem = (itemId: BlockId): boolean =>
-            this.canSlotsAcceptItem(slots, HOPPER_SLOT_COUNT, itemId);
-          const hasAnyRoom = this.hasAnySlotRoom(slots, HOPPER_SLOT_COUNT);
-          if (hasAnyRoom) {
-            const pulled = this.callbacks.onPullItemEntity(x, y, z, 1, canAcceptItem);
-            if (pulled && pulled.blockId !== BlockId.AIR && pulled.count > 0) {
-              let inserted = 0;
-              for (let c = 0; c < pulled.count; c++) {
-                if (this.insertOneItemIntoSlots(slots, HOPPER_SLOT_COUNT, pulled.blockId)) {
-                  inserted++;
-                } else {
-                  break;
-                }
-              }
-              if (inserted > 0) {
-                transferred = true;
-              }
-            }
-          }
-        }
-      }
-
-      if (transferred) {
-        entity.data.cooldown = HOPPER_TRANSFER_COOLDOWN_TICKS;
-        this.world.setBlockEntity(x, y, z, entity);
-        this.notifyComparatorsOfContainer(x, y, z);
-        this.emitContainerUpdated(x, y, z, BlockId.HOPPER, slots);
-      }
-    }
-  }
-
-  private hasAnySlotRoom(slots: readonly InventorySlot[], cap: number): boolean {
-    for (let i = 0; i < cap && i < slots.length; i++) {
-      const s = slots[i];
-      if (!s || s.blockId === BlockId.AIR || s.count <= 0) return true;
-      const maxStack = Math.max(1, getMaxStackSize(s.blockId));
-      if (s.count < maxStack) return true;
-    }
-    return false;
-  }
-
-  private canSlotsAcceptItem(slots: readonly InventorySlot[], cap: number, itemId: BlockId): boolean {
-    const maxStack = Math.max(1, getMaxStackSize(itemId));
-    for (let i = 0; i < cap && i < slots.length; i++) {
-      const s = slots[i];
-      if (!s || s.blockId === BlockId.AIR || s.count <= 0) return true;
-      if (s.blockId === itemId && s.count < maxStack) return true;
-    }
-    return false;
-  }
-
-  private insertOneItemIntoSlots(
-    dstSlots: InventorySlot[],
-    dstCap: number,
-    itemId: BlockId,
-    allowedIndices?: readonly number[],
-  ): boolean {
-    const maxStack = Math.max(1, getMaxStackSize(itemId));
-    const indices: number[] = [];
-    if (allowedIndices) {
-      for (let i = 0; i < allowedIndices.length; i++) {
-        const idx = allowedIndices[i];
-        if (idx >= 0 && idx < dstCap && idx < dstSlots.length) indices.push(idx);
-      }
-    } else {
-      for (let j = 0; j < dstCap && j < dstSlots.length; j++) indices.push(j);
-    }
-
-    // Prefer stacking onto an existing partial stack
-    if (maxStack > 1) {
-      for (let i = 0; i < indices.length; i++) {
-        const j = indices[i];
-        const dst = dstSlots[j];
-        if (dst && dst.blockId === itemId && dst.count > 0 && dst.count < maxStack) {
-          dst.count += 1;
-          return true;
-        }
-      }
-    }
-
-    // Otherwise fill first empty slot
-    for (let i = 0; i < indices.length; i++) {
-      const j = indices[i];
-      const dst = dstSlots[j];
-      if (!dst || dst.blockId === BlockId.AIR || dst.count <= 0) {
-        dstSlots[j] = { blockId: itemId, count: 1 };
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Inserts 1 item of `itemId` into `targetId` container respecting MC 1.17 directional rules:
-   * - Furnaces (`[0=input, 1=fuel, 2=output]`): DOWN -> input `[0]`, horizontal -> fuel `[1]` (only valid fuel)
-   * - Brewing Stand (`[0=ingredient, 1..3=bottles, 4=blazeFuel]`): DOWN -> ingredient `[0]`,
-   *   horizontal -> Blaze Powder into `[4]`, Potions into `[1, 2, 3]`
-   * - All other containers: any slot `0..cap-1`
-   */
-  private insertOneItemIntoContainer(
-    targetId: BlockId,
-    targetSlots: InventorySlot[],
-    itemId: BlockId,
-    pushDir: Dir6,
-  ): boolean {
-    const spec = getContainerSpec(targetId);
-    if (!spec) return false;
-
-    if (isFurnaceBlock(targetId)) {
-      if (pushDir === Dir6.DOWN) {
-        return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId, [0]);
-      }
-      if (pushDir < 4) {
-        if (getFuelTicks(itemId) <= 0) return false;
-        return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId, [1]);
-      }
-      return false;
-    }
-
-    if (targetId === BlockId.BREWING_STAND) {
-      if (pushDir === Dir6.DOWN) {
-        return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId, [0]);
-      }
-      if (pushDir < 4) {
-        if (itemId === BlockId.BLAZE_POWDER) {
-          return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId, [4]);
-        }
-        if (isPotionItem(itemId)) {
-          return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId, [1, 2, 3]);
-        }
-      }
-      return false;
-    }
-
-    return this.insertOneItemIntoSlots(targetSlots, spec.slotCount, itemId);
-  }
-
-  private transferOneItemIntoContainer(
-    srcSlots: InventorySlot[],
-    targetId: BlockId,
-    targetSlots: InventorySlot[],
-    pushDir: Dir6,
-  ): boolean {
-    for (let i = 0; i < srcSlots.length; i++) {
-      const src = srcSlots[i];
-      if (!src || src.blockId === BlockId.AIR || src.count <= 0) continue;
-      if (this.insertOneItemIntoContainer(targetId, targetSlots, src.blockId as BlockId, pushDir)) {
-        src.count -= 1;
-        if (src.count <= 0) {
-          src.blockId = BlockId.AIR;
-          src.count = 0;
-        }
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Pulls 1 item from container directly ABOVE a Hopper into the Hopper's 5 slots:
-   * - Furnaces: pulls from output slot `[2]` (or empty `BUCKET` in fuel slot `[1]`)
-   * - Brewing Stand: pulls from bottle slots `[1, 2, 3]` when not actively brewing
-   * - All other containers: pulls from first non-empty slot
-   */
-  private pullOneItemFromContainer(
-    srcId: BlockId,
-    srcSlots: InventorySlot[],
-    srcEntity: BlockEntityData | undefined,
-    hopperSlots: InventorySlot[],
-  ): boolean {
-    let candidateIndices: number[];
-    if (isFurnaceBlock(srcId)) {
-      candidateIndices = [2];
-      const fuelSlot = srcSlots[1];
-      if (fuelSlot && fuelSlot.blockId === BlockId.BUCKET && fuelSlot.count > 0) {
-        candidateIndices.push(1);
-      }
-    } else if (srcId === BlockId.BREWING_STAND) {
-      const brewTicks =
-        srcEntity && typeof srcEntity.data.brewTicks === 'number' ? srcEntity.data.brewTicks : 0;
-      if (brewTicks > 0) return false;
-      candidateIndices = [1, 2, 3];
-    } else {
-      candidateIndices = [];
-      for (let i = 0; i < srcSlots.length; i++) candidateIndices.push(i);
-    }
-
-    for (let k = 0; k < candidateIndices.length; k++) {
-      const idx = candidateIndices[k];
-      const src = srcSlots[idx];
-      if (!src || src.blockId === BlockId.AIR || src.count <= 0) continue;
-      if (this.insertOneItemIntoSlots(hopperSlots, HOPPER_SLOT_COUNT, src.blockId as BlockId)) {
-        src.count -= 1;
-        if (src.count <= 0) {
-          src.blockId = BlockId.AIR;
-          src.count = 0;
-        }
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private ensureContainerEntity(
-    x: number,
-    y: number,
-    z: number,
-    blockId: BlockId,
-  ): InventorySlot[] {
-    const spec = getContainerSpec(blockId);
-    if (!spec) return [];
-
-    let entity = this.world.getBlockEntity(x, y, z);
-
-    if (!entity || entity.type !== spec.kind || !Array.isArray(entity.data.slots)) {
-      const slots = createEmptySlots(spec.slotCount);
-      if (blockId === BlockId.HOPPER) {
-        entity = { type: 'hopper', data: { slots, cooldown: 0 } };
-      } else if (isFurnaceBlock(blockId)) {
-        entity = {
-          type: spec.kind,
-          data: {
-            slots,
-            burnTicks: 0,
-            burnMaxTicks: 0,
-            cookTicks: 0,
-            cookMaxTicks: blockId === BlockId.FURNACE ? 200 : 100,
-          },
-        };
-      } else if (blockId === BlockId.BREWING_STAND) {
-        entity = {
-          type: 'brewing_stand',
-          data: { slots, brewTicks: 0, fuel: 0 },
-        };
-      } else {
-        entity = { type: spec.kind, data: { slots } };
-      }
-      this.world.setBlockEntity(x, y, z, entity);
-      return slots;
-    }
-
-    const slots = entity.data.slots as InventorySlot[];
-    while (slots.length < spec.slotCount) {
-      slots.push({ blockId: BlockId.AIR, count: 0 });
-    }
-    return slots;
-  }
-
-  private emitContainerUpdated(
-    x: number,
-    y: number,
-    z: number,
-    blockId: BlockId,
-    slots: readonly InventorySlot[],
-  ): void {
-    if (!this.callbacks.onContainerUpdated) return;
-    const spec = getContainerSpec(blockId);
-    if (!spec) return;
-    const entity = this.world.getBlockEntity(x, y, z);
-    const state: ContainerState = {
-      kind: spec.kind,
-      pos: [x, y, z],
-      title: spec.title,
-      slots: slots.map((s) => ({ blockId: s.blockId, count: s.count })),
-    };
-    if (isFurnaceBlock(blockId) && entity) {
-      const f = entity.data as unknown as Partial<FurnaceBlockEntityData>;
-      state.burnTicks = typeof f.burnTicks === 'number' ? f.burnTicks : 0;
-      state.burnMaxTicks = typeof f.burnMaxTicks === 'number' ? f.burnMaxTicks : 0;
-      state.cookTicks = typeof f.cookTicks === 'number' ? f.cookTicks : 0;
-      state.cookMaxTicks =
-        typeof f.cookMaxTicks === 'number'
-          ? f.cookMaxTicks
-          : blockId === BlockId.FURNACE
-            ? 200
-            : 100;
-    } else if (blockId === BlockId.BREWING_STAND && entity) {
-      const b = entity.data as unknown as Partial<BrewingStandBlockEntityData>;
-      state.brewTicks = typeof b.brewTicks === 'number' ? b.brewTicks : 0;
-      state.fuel = typeof b.fuel === 'number' ? b.fuel : 0;
-    }
-    this.callbacks.onContainerUpdated(state);
-  }
-
   // =========================================================================
   // Scheduled Tick Execution Dispatch
   // =========================================================================
@@ -4413,22 +2586,22 @@ export class RedstoneEngine {
 
       switch (kind) {
         case 'torch':
-          this.executeTorchTick(entry.x, entry.y, entry.z, currentTick, false);
+          this.delayed.executeTorchTick(entry.x, entry.y, entry.z, currentTick, false);
           break;
         case 'torch_recover':
-          this.executeTorchTick(entry.x, entry.y, entry.z, currentTick, true);
+          this.delayed.executeTorchTick(entry.x, entry.y, entry.z, currentTick, true);
           break;
         case 'repeater':
-          this.executeRepeaterTick(entry.x, entry.y, entry.z);
+          this.delayed.executeRepeaterTick(entry.x, entry.y, entry.z);
           break;
         case 'comparator':
-          this.executeComparatorTick(entry.x, entry.y, entry.z);
+          this.delayed.executeComparatorTick(entry.x, entry.y, entry.z);
           break;
         case 'observer_on':
-          this.executeObserverOn(entry.x, entry.y, entry.z);
+          this.delayed.executeObserverOn(entry.x, entry.y, entry.z);
           break;
         case 'observer_off':
-          this.executeObserverOff(entry.x, entry.y, entry.z);
+          this.delayed.executeObserverOff(entry.x, entry.y, entry.z);
           break;
         case 'button_off':
           this.executeButtonOff(entry.x, entry.y, entry.z);
@@ -4437,7 +2610,7 @@ export class RedstoneEngine {
           this.executePlateCheck(entry.x, entry.y, entry.z, currentTick);
           break;
         case 'lamp_off':
-          this.executeLampOff(entry.x, entry.y, entry.z);
+          this.delayed.executeLampOff(entry.x, entry.y, entry.z);
           break;
         case 'piston_eval':
           this.evaluatePiston(entry.x, entry.y, entry.z);
@@ -4461,8 +2634,8 @@ export class RedstoneEngine {
 
       // Immediately solve any queued cascades after each tick so strict priority order
       // (e.g. PRIORITY_DIODE_INTO_DIODE before PRIORITY_DIODE_ON) propagates cleanly!
-      if (this.cascadeDirty.size > 0) {
-        this.solveNetwork([]);
+      if (this.network.hasPendingCascade()) {
+        this.network.solveNetwork([]);
       }
     }
   }
@@ -4709,17 +2882,6 @@ export class RedstoneEngine {
   // =========================================================================
   // MC 1.17 Internal Helpers (Comparator, Daylight, Plates, Tripwire, Rails, Sculk)
   // =========================================================================
-
-  private isComparatorReadable(blockId: BlockId | number): boolean {
-    return (
-      isContainerBlock(blockId) ||
-      blockId === BlockId.LECTERN ||
-      blockId === BlockId.COMPOSTER ||
-      blockId === BlockId.JUKEBOX ||
-      blockId === BlockId.CAULDRON ||
-      blockId === BlockId.SCULK_SENSOR
-    );
-  }
 
   private computePressurePlateSignal(
     plateId: BlockId,

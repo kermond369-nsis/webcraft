@@ -433,6 +433,82 @@ export function setLightningRodEnergized(meta: number, energized: boolean): numb
   return energized ? (meta | 0x08) : (meta & ~0x08);
 }
 
+// Dispenser / Dropper
+export function getDispenserFacing(meta: number): Dir6 {
+  const facing = meta & 0x07;
+  return (facing <= 5 ? facing : Dir6.NORTH) as Dir6;
+}
+export function isDispenserPowered(meta: number): boolean {
+  return (meta & 0x08) !== 0;
+}
+export function setDispenserPowered(meta: number, powered: boolean): number {
+  return powered ? (meta | 0x08) : (meta & ~0x08);
+}
+
+// Daylight Detector
+export function isDaylightInverted(meta: number): boolean {
+  return (meta & 0x01) !== 0;
+}
+export function setDaylightInverted(meta: number, inverted: boolean): number {
+  return inverted ? (meta | 0x01) : (meta & ~0x01);
+}
+
+// Oak Fence Gate
+export function getFenceGateFacing(meta: number): DirH {
+  return (meta & 0x03) as DirH;
+}
+export function isFenceGateOpen(meta: number): boolean {
+  return (meta & 0x04) !== 0;
+}
+export function setFenceGateOpen(meta: number, open: boolean): number {
+  return open ? (meta | 0x04) : (meta & ~0x04);
+}
+
+// Tripwire Hook
+export function getTripwireHookFacing(meta: number): DirH {
+  return (meta & 0x03) as DirH;
+}
+export function isTripwireHookAttached(meta: number): boolean {
+  return (meta & 0x04) !== 0;
+}
+export function isTripwireHookPowered(meta: number): boolean {
+  return (meta & 0x08) !== 0;
+}
+export function packTripwireHookMeta(
+  facing: DirH,
+  attached: boolean,
+  powered: boolean,
+): number {
+  return (facing & 0x03) | (attached ? 0x04 : 0) | (powered ? 0x08 : 0);
+}
+
+// Lectern
+export function isLecternPulsing(meta: number): boolean {
+  return (meta & 0x08) !== 0;
+}
+export function setLecternPulsing(meta: number, pulsing: boolean): number {
+  return pulsing ? (meta | 0x08) : (meta & ~0x08);
+}
+
+// Rails
+export function getRailShape(blockId: BlockId | number, meta: number): number {
+  return blockId === BlockId.RAIL ? (meta & 0x0f) : (meta & 0x07);
+}
+export function isRailPowered(meta: number): boolean {
+  return (meta & 0x08) !== 0;
+}
+export function setRailPowered(meta: number, powered: boolean): number {
+  return powered ? ((meta & 0x07) | 0x08) : (meta & 0x07);
+}
+
+// Sculk Sensor
+export function isSculkSensorActive(meta: number): boolean {
+  return (meta & 0x08) !== 0;
+}
+export function setSculkSensorActive(meta: number, active: boolean): number {
+  return active ? (meta | 0x08) : (meta & ~0x08);
+}
+
 // =========================================================================
 // Coordinate Key & Container Helpers
 // =========================================================================
