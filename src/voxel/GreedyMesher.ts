@@ -52,7 +52,6 @@ import type { MeshBufferData, SubChunkMeshPayload } from '../core/types';
 import {
   BlockDef,
   BlockId,
-  getBlockDef,
   getBlockFaceTexture,
   getBlockLightEmission,
   TextureId,
@@ -68,10 +67,6 @@ import {
 } from './mesh/MeshBuffer';
 import type {
   CustomBlockContext,
-  CustomShapeBuilder,
-  DirectionalOpaqueFaceResolver,
-  DirectionalOpaqueFaceResult,
-  TranslucentBlockBuilder,
   TranslucentBlockContext,
   WorldMeshAccessor,
 } from './mesh/MeshContracts';
@@ -81,7 +76,6 @@ import {
   fastIsOpaque,
   getCustomBlockBuilder,
   getCustomShapeBuilder,
-  getTranslucentBlockBuilder,
   LUT_SIZE,
   registerCustomBlockBuilder,
   registerCustomShape,

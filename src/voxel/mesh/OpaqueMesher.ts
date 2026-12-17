@@ -1,7 +1,4 @@
-import {
-  BlockId,
-  getBlockDef,
-} from '../BlockRegistry';
+import { getBlockDef } from '../BlockRegistry';
 import { SubChunk, SUBCHUNK_SIZE, subIndex } from '../Chunk';
 import { AO_CURVE, FACES, MeshBuilder } from './MeshBuffer';
 import {
@@ -19,7 +16,6 @@ import {
   padIdx,
   sampleCornerAoAndLight,
   scratchBlocks18,
-  scratchLight18,
 } from './Neighborhood';
 
 const scratchMaskA = new Int32Array(SUBCHUNK_SIZE * SUBCHUNK_SIZE);

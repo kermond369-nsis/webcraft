@@ -159,3 +159,19 @@ test('manual and storm strikes both use world time during redstone pause', () =>
   game.stepSimulationSlot();
   assert.deepEqual(seen, [1, 2]);
 });
+
+test('a successful bucket release consumes one survival bucket and ignores a stale repeat', () => {
+  const { game } = simulation();
+  const inventory = game.getInventory();
+  let released = 0;
+  game.spawnAxolotl = () => { released++; return { morph: 'gold' }; };
+  const use = () => game.playerWorldAccess.onUseItemOnBlock(1, 39, 2, BlockId.AXOLOTL_BUCKET, BlockId.STONE);
+  inventory.setSlot(0, BlockId.AXOLOTL_BUCKET, 1);
+  assert.equal(use(), true);
+  assert.equal(inventory.getSlot(0).blockId, BlockId.AXOLOTL_BUCKET);
+  game.gameMode = 'survival';
+  assert.equal(use(), true);
+  assert.deepEqual(inventory.getSlot(0), { blockId: BlockId.BUCKET, count: 1 });
+  assert.equal(use(), false);
+  assert.equal(released, 2);
+});

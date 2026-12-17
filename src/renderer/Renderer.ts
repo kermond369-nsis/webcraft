@@ -122,6 +122,7 @@ export class Renderer {
     try {
       await this.renderer.init();
     } catch (err) {
+      if (this.disposed) return;
       if (this.forceWebGL) {
         throw err;
       }
@@ -135,6 +136,7 @@ export class Renderer {
       await this.renderer.init();
     }
 
+    if (this.disposed) return;
     const backend = this.renderer.backend as { isWebGPUBackend?: boolean } | null | undefined;
     this.backendName = backend?.isWebGPUBackend === true ? 'WebGPU' : 'WebGL2';
 

@@ -25,12 +25,7 @@ async function bootstrap(): Promise<void> {
   });
 
   window.__webcraft = game;
-  try {
-    await game.init();
-  } catch (error) {
-    game.dispose();
-    throw error;
-  }
+  await game.init();
 }
 
 bootstrap().catch((err) => {

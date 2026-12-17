@@ -26,12 +26,10 @@ import {
 } from './BlockRegistry';
 import {
   Chunk,
-  CHUNK_SIZE,
   chunkKey,
   MAX_Y,
   MIN_Y,
   SUBCHUNK_COUNT,
-  SUBCHUNK_SIZE,
   worldToChunkCoord,
   worldToLocalCoord,
   worldYToLocalY,

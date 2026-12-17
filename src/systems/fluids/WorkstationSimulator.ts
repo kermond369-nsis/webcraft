@@ -13,7 +13,6 @@ import {
 } from '../../voxel/BlockRegistry';
 import {
   CHUNK_SIZE,
-  MAX_Y,
   MIN_Y,
   SUBCHUNK_COUNT,
   SUBCHUNK_SIZE,
