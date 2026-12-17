@@ -12,6 +12,7 @@ import { buildCoreBlockDefs } from './blocks/CoreBlocks';
 import { buildCaves117BlockDefs } from './blocks/Caves117Blocks';
 import { buildWorldBlockDefs } from './blocks/WorldBlocks';
 import { buildItemCatalogDefs } from './blocks/ItemCatalog';
+import { assertValidBlockCatalog } from './blocks/CatalogValidation';
 
 export type { BlockCategory };
 
@@ -2717,6 +2718,14 @@ const DEF_LIST: BlockDef[] = [
   ...buildWorldBlockDefs(),
   ...buildItemCatalogDefs(),
 ];
+
+// Validate the raw combined list before any duplicate id can overwrite a lookup entry.
+assertValidBlockCatalog({
+  blockIdEnum: BlockId,
+  textureIdEnum: TextureId,
+  textureCount: TEXTURE_COUNT,
+  defs: DEF_LIST,
+});
 
 const _defsById: Record<number, BlockDef> = {};
 for (const def of DEF_LIST) {

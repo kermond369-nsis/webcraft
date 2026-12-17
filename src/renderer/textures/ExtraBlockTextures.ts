@@ -22,7 +22,7 @@ import {
   tileFbm,
   tileNoise,
   wrapMod,
-} from '../TextureAtlasBuilder';
+} from './TextureSurface';
 
 // ---------------------------------------------------------------------------
 // Local Shared Micro-Helpers
