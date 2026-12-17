@@ -38,8 +38,21 @@ function geometry(data: MeshBufferData): THREE.BufferGeometry {
   geo.setAttribute('aSurface', new THREE.BufferAttribute(data.surface, 4, true));
   geo.setAttribute('aColor', new THREE.BufferAttribute(data.colors, 4, true));
   geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
+  // Terrain positions are packed XYZ without morph targets. Reuse the box center
+  // instead of making Three scan the same positions again to find it.
+  const positions = data.positions;
+  geo.boundingBox = new THREE.Box3().setFromArray(positions);
+  const sphere = new THREE.Sphere();
+  const center = geo.boundingBox.getCenter(sphere.center);
+  let radiusSq = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const dx = positions[i] - center.x;
+    const dy = positions[i + 1] - center.y;
+    const dz = positions[i + 2] - center.z;
+    radiusSq = Math.max(radiusSq, dx * dx + dy * dy + dz * dz);
+  }
+  sphere.radius = Math.sqrt(radiusSq);
+  geo.boundingSphere = sphere;
   return geo;
 }
 

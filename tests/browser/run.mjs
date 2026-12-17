@@ -53,6 +53,8 @@ async function ready(page) {
     save: g.saveAvailable, ready: cm.isChunkLoaded(Math.floor(player.posX / 16), Math.floor(player.posZ / 16)),
   }));
   console.log('spawn', state, page.workers().length, 'workers');
+  assert.equal(state.backend, gpu ? 'WebGPU' : 'WebGL2', 'Unexpected renderer fallback');
+  assert.deepEqual(state.canvas, [800, 600]);
   assert.ok(state.ready && state.save && page.workers().length);
 }
 

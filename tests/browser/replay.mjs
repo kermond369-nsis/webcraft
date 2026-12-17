@@ -1,18 +1,50 @@
 // Both endpoints are local production builds. Reuse the same browser and isolate each world.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { preview } from 'vite';
 
-const [baseline, repetitions = '2', seconds = '12', warmup = '3'] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const knownFlags = new Set(['--webgl', '--travel-only', '--walk']);
+const flags = new Set(rawArgs.filter(value => value.startsWith('--')));
+for (const flag of flags) assert.ok(knownFlags.has(flag), 'Unknown option ' + flag);
+const [baseline, repetitions = '2', seconds = '12', warmup = '3'] =
+  rawArgs.filter(value => !value.startsWith('--'));
 assert.ok(baseline, 'Pass the directory of the R0 production build');
-const gpu = !process.argv.includes('--webgl');
-const destination = 'dist-ssr/' + (gpu ? 'gpu' : 'gl');
+const gpu = !flags.has('--webgl');
+const travelOnly = flags.has('--travel-only');
+const runWalk = flags.has('--walk');
+assert.ok(Number.isInteger(+repetitions) && +repetitions > 0, 'Expected a positive round count');
+assert.ok(Number.isFinite(+seconds) && +seconds > 0, 'Expected a positive sample duration');
+assert.ok(Number.isFinite(+warmup) && +warmup >= 0, 'Expected a non-negative warmup duration');
+const destination = process.env.WEBCRAFT_REPLAY_DIR || ('dist-ssr/' + (gpu ? 'gpu' : 'gl'));
 await mkdir(destination, { recursive: true });
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+// Check the entry the browser actually loaded against the selected production directory.
+async function verifyArtifact(page, directory) {
+  const entry = await page.locator('script[type="module"][src]').first().getAttribute('src');
+  assert.ok(entry?.startsWith('./assets/'), 'Expected a relative production entry');
+  const disk = await readFile(join(directory, entry));
+  const served = await page.request.get(new URL(entry, page.url()).href);
+  assert.equal(served.status(), 200);
+  const digest = sha256(disk);
+  assert.equal(sha256(await served.body()), digest, 'Preview served a different bundle');
+  return { entry, sha256: digest };
+}
+
+assert.notEqual(resolve(baseline), resolve('dist'), 'Expected two production directories');
+
 const browser = await chromium.launch({
   executablePath: process.env.WEBCRAFT_CHROME,
-  args: gpu ? ['--enable-unsafe-webgpu'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
+  args: gpu ? ['--enable-unsafe-webgpu'] : [
+    '--disable-features=WebGPU', '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
+  ],
 });
+const browserVersion = browser.version();
+console.log('browser', browserVersion, 'destination', destination);
 
 function profile() {
   window.start = 0;
@@ -33,14 +65,30 @@ async function configure() {
   document.querySelector('#menu-root').style.visibility = 'hidden';
   const render = renderer.render.bind(renderer);
   const frame = () => new Promise(requestAnimationFrame);
+  const queueState = () => {
+    const { pendingChunks, pendingUploads, pendingRemeshes } = cm.getStats();
+    // R0 exposes the border queue only on the manager and has no upload queue.
+    return {
+      requests: pendingChunks,
+      uploads: pendingUploads ?? null,
+      remeshes: pendingRemeshes ?? cm.remeshQueue.size,
+    };
+  };
   renderer.render = () => {};
-  window.settle = async () => {
-    for (let i = 0; i < 20000; i++) {
-      const state = cm.getStats();
-      if (state.loadedChunks >= 349 && !state.pendingChunks && !state.pendingUploads && !cm.remeshQueue.size) return;
+  window.settle = async (walking = false) => {
+    const start = performance.now();
+    do {
+      const queues = queueState();
+      const stopped = !walking || Math.hypot(p.velX, p.velZ) < 0.05;
+      if (stopped && cm.loadedChunks >= 349 && !queues.requests && !queues.uploads && !queues.remeshes) {
+        return {
+          waitedMs: +(performance.now() - start).toFixed(2),
+          queues, chunks: cm.getStats(), position: p.getPosition(),
+        };
+      }
       await frame();
-    }
-    throw new Error('Failed to finish streaming');
+    } while (performance.now() - start < 180000);
+    throw new Error('Streaming timeout: ' + JSON.stringify(cm.getStats()));
   };
   await window.settle();
   let previous;
@@ -132,12 +180,63 @@ async function configure() {
     }
     return window.finish();
   };
+  window.prepareWalk = async () => {
+    g.setRedstonePaused(false);
+    camera(15.5, 59.05, 8.5, -Math.PI / 2, -0.08);
+    await window.settle();
+    // The entire path lies within the loaded radius. Turn back before either end.
+    for (let x = 8; x <= 92; x++) {
+      for (let z = 7; z <= 9; z++) {
+        cm.setBlockBatched(x, 58, z, 3, 0, true);
+        for (let y = 59; y <= 61; y++) cm.setBlockBatched(x, y, z, 0, 0, true);
+      }
+      if (cm.getBlock(x, 58, 8) !== 3) throw new Error('Missing walkway at x=' + x);
+    }
+    cm.flushDirtySubChunks();
+    await window.settle();
+    document.querySelector('#menu-root').style.visibility = '';
+  };
+  window.runWalk = async duration => {
+    const clock = typeof g.getWorldTick === 'function' ? 'getWorldTick' : 'getGameTick';
+    const startTick = g[clock]();
+    const startPos = p.getPosition();
+    const columns = new Set([Math.floor(p.posX / 16)]);
+    let distance = 0;
+    let direction = 1;
+    const started = performance.now();
+    window.begin();
+    while (performance.now() - started < duration * 1000) {
+      const x = p.posX;
+      await frame();
+      if (!g.input.isGameplayActive() || !g.input.isKeyDown('KeyW')) throw new Error('Walk interrupted');
+      if (Math.abs(p.posY - 59) > 0.5) throw new Error('Player left the walkway');
+      columns.add(Math.floor(p.posX / 16));
+      distance += Math.abs(p.posX - x);
+      if ((direction > 0 && p.posX >= 88) || (direction < 0 && p.posX <= 12)) {
+        direction *= -1;
+        p.setRotation(-direction * Math.PI / 2, -0.08);
+      }
+    }
+    const walk = {
+      clock, tickDelta: g[clock]() - startTick, startPos, endPos: p.getPosition(),
+      distance: +distance.toFixed(3), columns: [...columns],
+      elapsedMs: +(performance.now() - started).toFixed(2),
+    };
+    return { ...window.finish(), walk };
+  };
   const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
     .map(v => v.toString(16).padStart(2, '0')).join('');
   const icons = new TextEncoder().encode(JSON.stringify([...g.atlas.iconDataUrls]));
+  const canvas = renderer.domElement;
+  const backend = g.getBackendName();
+  const context = backend === 'WebGPU' ? 'webgpu' : 'webgl2';
+  if (backend !== renderer.getRenderStats().backend || !canvas.getContext(context)) {
+    throw new Error('Renderer and canvas disagree on ' + backend);
+  }
   return {
-    seed: g.getSeed(), backend: g.getBackendName(), distance: cm.getRenderDistance(),
+    seed: g.getSeed(), backend, distance: cm.getRenderDistance(),
     atlas: await hash(g.atlas.textureArray.image.data), icons: await hash(icons),
+    canvas: [canvas.width, canvas.height], dpr: window.devicePixelRatio,
   };
 }
 
@@ -147,43 +246,82 @@ function distribution(samples) {
   return samples.length ? [pct(0.5), pct(0.95)] : [];
 }
 
+async function walk(page) {
+  await page.evaluate(() => window.prepareWalk());
+  await page.locator('[data-mobile-mode=off]').click();
+  await page.locator('[data-role=resume]').click();
+  await page.waitForFunction(() => {
+    const g = window.__webcraft;
+    return g.input.isGameplayActive() && !g.menuOverlay.isVisible() && g.getPlayer().grounded;
+  });
+  await page.waitForTimeout(Number(warmup) * 1000);
+  await page.keyboard.down('KeyW');
+  try {
+    const samples = await page.evaluate(s => window.runWalk(s), Number(seconds));
+    assert.ok(samples.walk.columns.length > 1 && samples.walk.distance > 0, 'No chunk crossing');
+    assert.ok(samples.walk.tickDelta > 0, 'Simulation clock did not advance');
+    return samples;
+  } finally {
+    await page.keyboard.up('KeyW');
+  }
+}
+
 const records = [];
 async function measure(version, round) {
+  const outDir = version === 'r0' ? baseline : 'dist';
   const server = await preview({
-    base: '/webcraft/', build: { outDir: version === 'r0' ? baseline : 'dist' },
+    base: '/webcraft/', build: { outDir },
     preview: { host: '127.0.0.1', port: 0, open: false },
   });
-  const context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
-  const errors = [];
+  let context;
   try {
+    context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
+    const errors = [];
     const page = await context.newPage();
+    page.setDefaultTimeout(60000);
     page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
     await page.addInitScript(profile);
     await page.goto(server.resolvedUrls.local[0]);
     await page.waitForFunction(() => window.__webcraft?.initialized);
     const spawn = await page.evaluate(() => Math.round(performance.now()));
+    const artifact = await verifyArtifact(page, outDir);
     const info = await page.evaluate(configure);
-    console.log(version, round, spawn, browser.version(), page.workers().length, info);
+    const workers = page.workers().length;
+    console.log(version, round, spawn, browserVersion, workers, info, artifact);
     assert.equal(info.seed, 20250117);
     assert.equal(info.distance, 10);
-    for (const name of ['spawn', 'tunnel', 'canopy', 'shore', 'circuit', 'travel']) {
-      await page.evaluate(n => window.scene(n), name);
-      await page.waitForTimeout(Number(warmup) * 1000);
-      if (round === 1) await page.screenshot({ path: destination + '/' + version + '-' + name + '.png' });
-      const samples = await page.evaluate(([n, s]) => window.runScene(n, s), [name, Number(seconds)]);
+    assert.equal(info.backend, gpu ? 'WebGPU' : 'WebGL2', 'Unexpected renderer fallback');
+    assert.deepEqual(info.canvas, [800, 600]);
+    assert.equal(info.dpr, 1);
+    const scenes = ['spawn', 'tunnel', 'canopy', 'shore', 'circuit', 'travel'];
+    if (runWalk) scenes.push('walk');
+    for (const name of scenes) {
+      let samples;
+      if (name === 'walk') {
+        samples = await walk(page);
+      } else {
+        await page.evaluate(n => window.scene(n), name);
+        if (travelOnly && name !== 'travel') continue;
+        await page.waitForTimeout(Number(warmup) * 1000);
+        if (round === 1) await page.screenshot({ path: join(destination, version + '-' + name + '.png') });
+        samples = await page.evaluate(([n, s]) => window.runScene(n, s), [name, Number(seconds)]);
+      }
+      const final = await page.evaluate(walking => window.settle(walking), name === 'walk');
+      assert.ok(samples.intervals.length, 'Expected at least two rendered frames');
       const record = {
-        version, round, name, spawn, ...info, frames: samples.logic.length,
+        version, round, name, seconds: +seconds, warmup: +warmup, spawn, browser: browserVersion,
+        workers, ...info, artifact, frames: samples.logic.length,
         interval: distribution(samples.intervals), logic: distribution(samples.logic),
         draws: distribution(samples.draws), triangles: distribution(samples.triangles),
-        peak: Math.max(...samples.pending), edit: distribution(samples.edits),
+        peak: Math.max(...samples.pending), edit: distribution(samples.edits), walk: samples.walk, final,
       };
-      console.log(version, round, name, record.frames, record.interval, record.logic, record.draws, record.edit);
+      console.log(version, round, name, record.frames, record.interval, record.logic, record.draws, final.queues);
       records.push(record);
-      await writeFile(destination + '/replay.json', JSON.stringify(records, null, 2));
+      await writeFile(join(destination, 'replay.json'), JSON.stringify(records, null, 2));
     }
     assert.deepEqual(errors, []);
   } finally {
-    await context.close();
+    await context?.close();
     await server.close();
   }
 }

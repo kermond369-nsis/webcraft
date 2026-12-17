@@ -195,6 +195,7 @@ export class FarmingFireSimulator {
           for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
             const idx = subIndex(lx, ly, lz);
             const id = blocks[idx];
+            if (id !== BlockId.FIRE && id !== BlockId.COMPOSTER && id !== BlockId.BIG_DRIPLEAF) continue;
             const wx = baseX + lx;
             const wy = baseY + ly;
             const wz = baseZ + lz;

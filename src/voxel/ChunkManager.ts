@@ -97,8 +97,8 @@ const MAX_RENDER_DISTANCE = 14;
 const DEFAULT_RENDER_DISTANCE = 10;
 /** Max concurrent chunks being fetched from IndexedDB + queued in workers. */
 const MAX_IN_FLIGHT_CHUNKS = 24;
-/** Amortized main-thread time budget (ms) per frame for background border-stitch re-meshes. */
-const BORDER_REMESH_BUDGET_MS = 2.0;
+/** Shared frame budget for background mounts, seam repairs and static batching. */
+const STREAMING_BUDGET_MS = 2;
 
 /**
  * Manages all loaded chunks, Three.js SubChunk meshes, background terrain workers,
@@ -134,10 +134,9 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   private epoch = 0;
   private disposed = false;
 
-  // 1-entry hot chunk lookup cache to eliminate string allocations inside lighting/meshing loops
-  private cachedCx = 0;
-  private cachedCz = 0;
-  private cachedChunk: Chunk | undefined = undefined;
+  // Border light checks alternate between the two columns for every sample.
+  private cachedChunk?: Chunk;
+  private cachedNeighbor?: Chunk;
 
   constructor(options: ChunkManagerOptions) {
     this.scene = options.scene;
@@ -231,23 +230,18 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   }
 
   public getChunk(cx: number, cz: number): Chunk | undefined {
-    if (this.cachedChunk !== undefined && this.cachedCx === cx && this.cachedCz === cz) {
-      return this.cachedChunk;
-    }
+    if (this.cachedChunk?.cx === cx && this.cachedChunk.cz === cz) return this.cachedChunk;
+    if (this.cachedNeighbor?.cx === cx && this.cachedNeighbor.cz === cz) return this.cachedNeighbor;
     const chunk = this.chunks.get(chunkKey(cx, cz));
     if (chunk !== undefined) {
-      this.cachedCx = cx;
-      this.cachedCz = cz;
+      this.cachedNeighbor = this.cachedChunk;
       this.cachedChunk = chunk;
     }
     return chunk;
   }
 
   public isChunkLoaded(cx: number, cz: number): boolean {
-    if (this.cachedChunk !== undefined && this.cachedCx === cx && this.cachedCz === cz) {
-      return true;
-    }
-    return this.chunks.has(chunkKey(cx, cz));
+    return this.getChunk(cx, cz) !== undefined;
   }
 
   // =========================================================================
@@ -649,10 +643,13 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     const pcx = worldToChunkCoord(Math.floor(playerX));
     const pcz = worldToChunkCoord(Math.floor(playerZ));
     this.updatePlayerAnchor(pcx, pcz);
-    this.requests.flushReady(2);
+    const start = performance.now();
+    // Leave time for seam repairs. A late mount also consumes the batching slot.
+    const mountBudget = STREAMING_BUDGET_MS / 2;
+    this.requests.flushReady(mountBudget);
     this.scheduleSpiralLoads(pcx, pcz);
-    this.processBorderRemeshBudget();
-    this.meshes.compactUntil(performance.now() + 1, this.remeshQueue);
+    this.meshes.compactUntil(start + mountBudget, this.remeshQueue);
+    this.processBorderRemeshBudget(start + STREAMING_BUDGET_MS);
   }
 
   private updatePlayerAnchor(pcx: number, pcz: number): void {
@@ -697,7 +694,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
         throw new Error(`出生区块 ${pcx},${pcz} 加载失败，请重试`);
       }
       // Flush any border-stitch re-meshes around spawn immediately
-      this.processBorderRemeshBudget(16);
+      this.processBorderRemeshBudget(performance.now() + 16);
     });
   }
 
@@ -724,6 +721,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.meshes.clear();
     this.chunks.clear();
     this.cachedChunk = undefined;
+    this.cachedNeighbor = undefined;
     this.hasPlayerAnchor = false;
   }
 
@@ -737,6 +735,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.meshes.clear();
     this.chunks.clear();
     this.cachedChunk = undefined;
+    this.cachedNeighbor = undefined;
     this.remeshQueue.clear();
     this.batchDirtySubChunks.clear();
     this.batchLightCoords.clear();
@@ -790,9 +789,8 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
         this.meshes.disposeColumn(key);
         this.chunks.delete(key);
-        if (this.cachedChunk === chunk) {
-          this.cachedChunk = undefined;
-        }
+        if (this.cachedChunk === chunk) this.cachedChunk = undefined;
+        if (this.cachedNeighbor === chunk) this.cachedNeighbor = undefined;
         this.savedChunkKeys.delete(key);
 
         // Drop any queued border or batch re-meshes belonging to this unloaded chunk
@@ -903,16 +901,11 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
   }
 
-  private processBorderRemeshBudget(budgetMs = BORDER_REMESH_BUDGET_MS): void {
-    if (this.remeshQueue.size === 0) return;
-    const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
-
+  private processBorderRemeshBudget(deadline: number): void {
     for (const [k, coord] of this.remeshQueue.entries()) {
+      if (performance.now() >= deadline) break;
       this.remeshQueue.delete(k);
       this.rebuildSubChunkNow(coord.cx, coord.cz, coord.sy);
-
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (now - start >= budgetMs) break;
     }
   }
 

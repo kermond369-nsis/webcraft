@@ -104,6 +104,48 @@ test('shrinking view distance unloads distant edits at rest and retains the marg
   assert.equal(unloaded[0].getBlock(1, 50, 1), BlockId.RED_BED);
 });
 
+test('both sides of a cached seam expire on eviction, reset and disposal', async (t) => {
+  const manager = createManager(t, { loadSavedChunk: (cx, cz) => new Chunk(cx, cz).serializeRaw() });
+  const loadPair = async () => {
+    await manager.ensureSpawnChunksLoaded(-16, 0, 0);
+    await manager.ensureSpawnChunksLoaded(0, 0, 0);
+    return [manager.getChunk(-1, 0), manager.getChunk(0, 0)];
+  };
+  const original = await loadPair();
+  assert.ok(original.every(Boolean));
+  const checkGone = () => {
+    for (const cx of [-1, 0]) {
+      assert.equal(manager.isChunkLoaded(cx, 0), false);
+      assert.equal(manager.getChunk(cx, 0), undefined);
+    }
+  };
+  await manager.ensureSpawnChunksLoaded(640, 0, 0);
+  checkGone();
+  const reloaded = await loadPair();
+  for (const i of [0, 1]) assert.notEqual(reloaded[i], original[i]);
+  manager.reset(118);
+  checkGone();
+  await loadPair();
+  manager.dispose();
+  checkGone();
+});
+
+test('a slow mount defers background work, then stitching resumes on the next frame', async (t) => {
+  const manager = createManager(t);
+  await manager.ensureSpawnChunksLoaded(0, 0, 0);
+  manager.queueSubChunkRemesh(0, 0, 0);
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(manager, 'scheduleSpiralLoads', () => {});
+  t.mock.method(manager.requests, 'flushReady', () => { now += 5; }, { times: 1 });
+  const compact = t.mock.method(manager.meshes, 'compactUntil');
+  manager.update(0, 0);
+  assert.equal(manager.getStats().pendingRemeshes, 1);
+  assert.ok(compact.mock.calls[0].arguments[0] <= now);
+  manager.update(0, 0);
+  assert.equal(manager.getStats().pendingRemeshes, 0);
+});
+
 test('an unreadable ordinary chunk never becomes procedural and spawn can retry', async (t) => {
   const saved = new Chunk(0, 0);
   saved.setBlock(4, 50, 4, BlockId.RED_BED);

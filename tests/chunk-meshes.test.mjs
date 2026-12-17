@@ -33,6 +33,12 @@ test('distant solids batch per material, keep transparent ordering and split on 
       removed.add(child);
     });
     const geo = child.geometry;
+    const box = geo.boundingBox.clone();
+    const sphere = geo.boundingSphere.clone();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    assert.ok(geo.boundingBox.equals(box));
+    assert.ok(geo.boundingSphere.equals(sphere));
     disposals.set(geo, 0);
     geo.addEventListener('dispose', () => disposals.set(geo, disposals.get(geo) + 1));
   });
