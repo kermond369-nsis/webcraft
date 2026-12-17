@@ -23,6 +23,8 @@ function compareTicks(a: ScheduledTickData, b: ScheduledTickData): number {
  */
 export class TickScheduler {
   private heap: ScheduledTickData[] = [];
+  private readonly suspended = new Map<string, ScheduledTickData[]>();
+  private suspendedCount = 0;
   private currentTick: number = 0;
   private nextSeqId: number = 1;
 
@@ -48,11 +50,27 @@ export class TickScheduler {
 
   /** Number of pending scheduled ticks currently in the queue. */
   public get size(): number {
-    return this.heap.length;
+    return this.heap.length + this.suspendedCount;
   }
 
   public hasPending(): boolean {
     return this.heap.length > 0;
+  }
+
+  /** Keep a due event off the active heap until its owning chunk is scanned again. */
+  public suspend(key: string, event: ScheduledTickData): void {
+    const events = this.suspended.get(key);
+    if (events) events.push(event);
+    else this.suspended.set(key, [event]);
+    this.suspendedCount++;
+  }
+
+  public resume(key: string): void {
+    const events = this.suspended.get(key);
+    if (!events) return;
+    this.suspended.delete(key);
+    this.suspendedCount -= events.length;
+    for (const event of events) this.push(event);
   }
 
   /** Peeks at the earliest scheduled tick without removing it. */
@@ -105,11 +123,17 @@ export class TickScheduler {
   /** Removes all queued ticks (does not reset `currentTick`). */
   public clear(): void {
     this.heap.length = 0;
+    this.suspended.clear();
+    this.suspendedCount = 0;
   }
 
   /** Exports all pending ticks sorted in execution order for WorldSaveMeta persistence. */
   public serialize(): ScheduledTickData[] {
-    return [...this.heap].sort(compareTicks).map((t) => ({
+    const pending = [...this.heap];
+    for (const events of this.suspended.values()) {
+      for (const event of events) pending.push(event);
+    }
+    return pending.sort(compareTicks).map((t) => ({
       ...t,
       ...(t.payload !== undefined ? { payload: { ...t.payload } } : {}),
     }));
@@ -120,7 +144,7 @@ export class TickScheduler {
     if (currentTick !== undefined) {
       this.setCurrentTick(currentTick);
     }
-    this.heap.length = 0;
+    this.clear();
     let maxSeq = 0;
     for (const t of ticks) {
       const copy: ScheduledTickData = {

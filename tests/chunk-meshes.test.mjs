@@ -26,7 +26,12 @@ test('distant solids batch per material, keep transparent ordering and split on 
   const translucent = new MeshBasicMaterial();
   const meshes = new ChunkMeshes(group, { opaque, custom, translucent });
   const disposals = new Map();
+  const removed = new Set();
   group.addEventListener('childadded', ({ child }) => {
+    child.addEventListener('dispose', () => {
+      assert.equal(removed.has(child), false);
+      removed.add(child);
+    });
     const geo = child.geometry;
     disposals.set(geo, 0);
     geo.addEventListener('dispose', () => disposals.set(geo, disposals.get(geo) + 1));
@@ -38,6 +43,10 @@ test('distant solids batch per material, keep transparent ordering and split on 
   for (const sy of [6, 0, 4]) meshes.apply(cube(sy));
   const transparent = group.children.filter(m => m.material === translucent);
   const indices = group.children.reduce((n, m) => n + m.geometry.index.count, 0);
+  meshes.compactUntil(Infinity, new Map([['4,-2,4', true]]));
+  assert.equal(group.children.length, 9);
+  meshes.apply(cube(4));
+  transparent[2] = group.children.at(-1);
   meshes.compactUntil(Infinity);
   assert.equal(meshes.activeSections, 3);
   assert.equal(group.children.length, 5);
@@ -66,11 +75,14 @@ test('distant solids batch per material, keep transparent ordering and split on 
   assert.equal(meshes.uploads - before, 3);
   meshes.move(0, 0);
   meshes.compactUntil(Infinity);
+  meshes.prepareFrame(camera);
+  assert.ok(group.children.filter(m => m.material !== translucent).every(m => !m.visible));
   meshes.disposeColumn('4,-2');
   meshes.clear();
   assert.equal(group.children.length, 0);
   assert.equal(meshes.activeSections, 0);
   assert.ok(disposals.size > 9);
+  assert.equal(removed.size, disposals.size);
   assert.ok([...disposals.values()].every(count => count === 1));
 });
 

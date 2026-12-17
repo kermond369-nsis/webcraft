@@ -7,18 +7,16 @@
  * - Unloads chunks beyond `renderDistance + 2`, invoking `onChunkUnload(chunk)`
  *   BEFORE disposing GPU geometries so `SaveManager` persists dirty chunks cleanly.
  * - Accepts saved raw chunk overrides from `SaveManager` before generating from seed.
- * - Provides a **zero-latency synchronous fast-path** for `setBlock(wx, wy, wz, id, meta)`:
+ * - Provides a synchronous path for `setBlock(wx, wy, wz, id, meta)`:
  *   immediately updates the `Chunk`, runs cross-chunk incremental `LightingEngine`,
- *   and synchronously rebuilds only the affected SubChunks on the main thread (`< 1ms`)
+ *   and rebuilds the affected SubChunks on the main thread
  *   without waiting behind background terrain workers.
  * - Manages `THREE.Mesh` / `THREE.BufferGeometry` lifecycles across `opaque`, `custom`,
  *   and `translucent` passes with strict `.dispose()` cleanup to prevent GPU leaks.
  */
 
 import * as THREE from 'three';
-import type {
-  BlockEntityData,
-} from '../core/types';
+import type { BlockEntityData } from '../core/types';
 import {
   BlockId,
   getBlockDef,
@@ -380,7 +378,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   /**
    * Immediately modifies the voxel at world `(wx, wy, wz)`, runs incremental
    * cross-chunk Sky + Block lighting, and synchronously rebuilds only the
-   * affected 1–4 `16×16×16` SubChunks on the main thread (`< 1ms`).
+   * affected `16×16×16` SubChunks on the main thread.
    *
    * Never waits behind background terrain generation workers!
    */
@@ -653,9 +651,8 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.updatePlayerAnchor(pcx, pcz);
     this.requests.flushReady(2);
     this.scheduleSpiralLoads(pcx, pcz);
-    const deadline = performance.now() + BORDER_REMESH_BUDGET_MS;
     this.processBorderRemeshBudget();
-    this.meshes.compactUntil(deadline);
+    this.meshes.compactUntil(performance.now() + 1, this.remeshQueue);
   }
 
   private updatePlayerAnchor(pcx: number, pcz: number): void {

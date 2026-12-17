@@ -868,7 +868,7 @@ export class SaveManager {
         cx,
         cz,
         encoding: 'raw',
-        payload: raw.slice(),
+        payload: raw,
         updatedAt,
       };
       this.pendingChunks.set(key, { record, failed: false });

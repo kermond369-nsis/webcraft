@@ -99,7 +99,8 @@ try {
         } else {
           totals.u32Meshes++;
         }
-        if (vertexCount > 0) {
+        // R0 stores separate float attributes. Only the packed format has byte ranges.
+        if (vertexCount > 0 && data.surface) {
           for (let i = 0; i < vertexCount; i++) {
             const p4 = i * 4;
             ranges.maxColorByte = Math.max(
@@ -151,16 +152,17 @@ try {
   const percentile = (p) => samples[Math.min(samples.length - 1, Math.floor((samples.length - 1) * p))];
 
   ranges.maxRecoveredColor = Number((ranges.maxColorByte / 100).toFixed(4));
+  const format = Object.keys(
+    executeChunkBuildTask({ jobId: 1, seed: 117, cx: 0, cz: 0 }).response.meshes[0].opaque,
+  );
   const report = {
     node: process.version,
     seed,
     mode: full ? 'full-349' : 'sample-15',
-    format: Object.keys(
-      executeChunkBuildTask({ jobId: 1, seed: 117, cx: 0, cz: 0 }).response.meshes[0].opaque,
-    ),
+    format,
     totals,
     bytesByPass,
-    ranges,
+    ranges: format.includes('surface') ? ranges : null,
     sha256: aggregate.digest('hex'),
     timingMs: {
       samples: samples.length,

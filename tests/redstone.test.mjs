@@ -178,6 +178,28 @@ function filledStoneSlots(count, perSlot = 64) {
   }));
 }
 
+test('an unloaded button keeps its absolute release event across save and return', () => {
+  const world = new TestWorld();
+  const scheduler = new TickScheduler(100);
+  const engine = new RedstoneEngine(world, scheduler);
+  world.setBlock(-1, 10, 0, BlockId.STONE_BUTTON, 0);
+  engine.onBlockInteracted(-1, 10, 0);
+  const [event] = scheduler.serialize();
+  assert.equal(event.targetTick, 120);
+  const pressed = world.getMeta(-1, 10, 0);
+  world.isChunkLoaded = cx => cx !== -1;
+  for (let i = 0; i < 20; i++) engine.stepGameTick();
+  assert.deepEqual(scheduler.serialize(), [event]);
+  assert.equal(world.getMeta(-1, 10, 0), pressed);
+  scheduler.deserialize(scheduler.serialize(), 120);
+  engine.stepGameTick();
+  world.isChunkLoaded = () => true;
+  engine.scanChunk({ cx: -1, cz: 0, subChunks: [] });
+  engine.stepGameTick();
+  assert.equal(scheduler.size, 0);
+  assert.equal(world.getMeta(-1, 10, 0), 0);
+});
+
 test('same-tick scheduled events follow target, priority, then insertion order', () => {
   const scheduler = new TickScheduler(20);
   scheduler.schedule(1, 10, 0, 2, 1, 1);

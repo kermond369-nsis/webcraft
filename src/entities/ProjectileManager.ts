@@ -289,6 +289,12 @@ export class ProjectileManager {
   // Spawners
   // =========================================================================
 
+  /** Per-projectile render objects are unique. Geometry and materials belong to the manager. */
+  private removeMesh(mesh: THREE.Object3D): void {
+    this.group.remove(mesh);
+    mesh.traverse(object => object.dispose());
+  }
+
   /** Spawns a flying 3D Arrow from `pos` with initial velocity `vel`. */
   public spawnArrow(
     pos: Vec3,
@@ -299,7 +305,7 @@ export class ProjectileManager {
     if (this.disposed) return '';
     if (this.arrows.length >= MAX_PROJECTILES) {
       const oldest = this.arrows.shift();
-      if (oldest?.mesh) this.group.remove(oldest.mesh);
+      if (oldest?.mesh) this.removeMesh(oldest.mesh);
     }
 
     const id = `arrow_${this.nextId++}`;
@@ -348,7 +354,7 @@ export class ProjectileManager {
     if (this.disposed) return '';
     if (this.snowballs.length >= MAX_PROJECTILES) {
       const oldest = this.snowballs.shift();
-      if (oldest?.mesh) this.group.remove(oldest.mesh);
+      if (oldest?.mesh) this.removeMesh(oldest.mesh);
     }
 
     const id = `snow_${this.nextId++}`;
@@ -481,14 +487,14 @@ export class ProjectileManager {
       if (a.stuck) {
         a.stuckTicks++;
         if (a.stuckTicks >= ARROW_MAX_STUCK_TICKS) {
-          if (a.mesh) this.group.remove(a.mesh);
+          if (a.mesh) this.removeMesh(a.mesh);
           this.arrows.splice(i, 1);
         }
         continue;
       }
 
       if (a.y < MIN_Y - 16 || a.ageTicks > 400) {
-        if (a.mesh) this.group.remove(a.mesh);
+        if (a.mesh) this.removeMesh(a.mesh);
         this.arrows.splice(i, 1);
         continue;
       }
@@ -518,7 +524,7 @@ export class ProjectileManager {
               2.8,
               a.vz * inv * 4.2,
             ]);
-            if (a.mesh) this.group.remove(a.mesh);
+            if (a.mesh) this.removeMesh(a.mesh);
             this.arrows.splice(i, 1);
             removed = true;
             break;
@@ -531,7 +537,7 @@ export class ProjectileManager {
           if (hitAx) {
             const speed = Math.hypot(a.vx, a.vy, a.vz);
             this.callbacks.onHitAxolotl?.(hitAx.id, Math.max(2, Math.ceil(speed * 0.3 * a.power)));
-            if (a.mesh) this.group.remove(a.mesh);
+            if (a.mesh) this.removeMesh(a.mesh);
             this.arrows.splice(i, 1);
             removed = true;
             break;
@@ -579,7 +585,7 @@ export class ProjectileManager {
       const s = this.snowballs[i];
       s.ageTicks++;
       if (s.y < MIN_Y - 16 || s.ageTicks > 300) {
-        if (s.mesh) this.group.remove(s.mesh);
+        if (s.mesh) this.removeMesh(s.mesh);
         this.snowballs.splice(i, 1);
         continue;
       }
@@ -636,7 +642,7 @@ export class ProjectileManager {
       }
 
       if (hit) {
-        if (s.mesh) this.group.remove(s.mesh);
+        if (s.mesh) this.removeMesh(s.mesh);
         this.snowballs.splice(i, 1);
       } else if (s.mesh) {
         s.mesh.position.set(s.x, s.y, s.z);
@@ -691,7 +697,7 @@ export class ProjectileManager {
       }
 
       if (t.fuseTicks <= 0) {
-        if (t.mesh) this.group.remove(t.mesh);
+        if (t.mesh) this.removeMesh(t.mesh);
         this.primedTnts.splice(i, 1);
         this.detonateExplosion([t.x, t.y + 0.5, t.z], 4.0, world, player, rng);
         continue;
@@ -868,7 +874,7 @@ export class ProjectileManager {
           ));
 
       if (hitFloor) {
-        if (st.mesh) this.group.remove(st.mesh);
+        if (st.mesh) this.removeMesh(st.mesh);
         this.stalactites.splice(i, 1);
         this.callbacks.onStalactiteShatter?.([st.x, Math.max(MIN_Y, nextY + 0.5), st.z], st.height);
         continue;
@@ -944,10 +950,10 @@ export class ProjectileManager {
   }
 
   public clear(): void {
-    for (const a of this.arrows) if (a.mesh) this.group.remove(a.mesh);
-    for (const s of this.snowballs) if (s.mesh) this.group.remove(s.mesh);
-    for (const t of this.primedTnts) if (t.mesh) this.group.remove(t.mesh);
-    for (const st of this.stalactites) if (st.mesh) this.group.remove(st.mesh);
+    for (const a of this.arrows) if (a.mesh) this.removeMesh(a.mesh);
+    for (const s of this.snowballs) if (s.mesh) this.removeMesh(s.mesh);
+    for (const t of this.primedTnts) if (t.mesh) this.removeMesh(t.mesh);
+    for (const st of this.stalactites) if (st.mesh) this.removeMesh(st.mesh);
     this.arrows.length = 0;
     this.snowballs.length = 0;
     this.primedTnts.length = 0;

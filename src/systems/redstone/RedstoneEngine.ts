@@ -59,7 +59,9 @@ import {
   MIN_Y,
   SUBCHUNK_COUNT,
   SUBCHUNK_SIZE,
+  chunkKey,
   subIndex,
+  worldToChunkCoord,
   type Chunk,
 } from '../../voxel/Chunk';
 import {
@@ -620,6 +622,7 @@ export class RedstoneEngine {
    * Tripwires, and Detector Rails inside a newly loaded/deserialized `Chunk`.
    */
   public scanChunk(chunk: Chunk): void {
+    this.scheduler.resume(chunkKey(chunk.cx, chunk.cz));
     const baseX = chunk.cx * CHUNK_SIZE;
     const baseZ = chunk.cz * CHUNK_SIZE;
     for (let sy = 0; sy < SUBCHUNK_COUNT; sy++) {
@@ -2576,6 +2579,14 @@ export class RedstoneEngine {
   ): void {
     for (let i = 0; i < dueTicks.length; i++) {
       const entry = dueTicks[i];
+      if (this.world.isChunkLoaded) {
+        const cx = worldToChunkCoord(entry.x);
+        const cz = worldToChunkCoord(entry.z);
+        if (!this.world.isChunkLoaded(cx, cz)) {
+          this.scheduler.suspend(chunkKey(cx, cz), entry);
+          continue;
+        }
+      }
       const kind = (entry.payload?.kind as TickKind | undefined) ?? this.inferTickKind(entry.blockId);
       if (!kind) continue;
 

@@ -36,8 +36,11 @@ export function setupUI(game: Game): void {
       },
     },
     onInventoryToggle: (open) => {
+      if (open) {
+        game.mobileControls.setGameplayOverlayVisible(false);
+        return;
+      }
       if (
-        !open &&
         !game.menuOverlay.isVisible() &&
         !game.hud.isContainerOpen() &&
         !game.survivalVitals.isDead &&

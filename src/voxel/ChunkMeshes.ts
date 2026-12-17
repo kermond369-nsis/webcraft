@@ -107,6 +107,8 @@ export class ChunkMeshes {
   private readonly pending = new Set<Column>();
   private readonly frustum = new THREE.Frustum();
   private readonly projection = new THREE.Matrix4();
+  private readonly lastProjection = new THREE.Matrix4();
+  private rangesDirty = true;
   private centerX = 0;
   private centerZ = 0;
   activeSections = 0;
@@ -141,6 +143,8 @@ export class ChunkMeshes {
 
   private remove(mesh: THREE.Mesh): void {
     this.group.remove(mesh);
+    // Three's common renderer tracks the object separately from its attributes.
+    mesh.dispose();
     mesh.geometry.dispose();
   }
 
@@ -179,11 +183,13 @@ export class ChunkMeshes {
     if (this.far(column)) this.pending.add(column);
   }
 
-  compactUntil(deadline: number): void {
+  compactUntil(deadline: number, queued?: ReadonlyMap<string, unknown>): void {
     for (const column of this.pending) {
       if (performance.now() >= deadline) break;
       this.pending.delete(column);
       if (!this.far(column)) continue;
+      // The last queued section re-enqueues this column. Avoid merging between edits.
+      if (queued?.size && this.hasQueuedSection(column, queued)) continue;
       for (const pass of solids) {
         const parts: Array<[number, THREE.Mesh]> = [];
         for (const [sy, slot] of column.slots) {
@@ -193,6 +199,7 @@ export class ChunkMeshes {
         parts.sort((a, b) => a[0] - b[0]);
         const { data, sections } = merge(parts);
         const mesh = this.add(column, 0, data, pass);
+        this.rangesDirty = true;
         column.batches.push({ mesh, data, sections, pass });
         for (const [sy, part] of parts) {
           this.remove(part);
@@ -202,9 +209,21 @@ export class ChunkMeshes {
     }
   }
 
+  private hasQueuedSection(column: Column, queued: ReadonlyMap<string, unknown>): boolean {
+    const key = chunkKey(column.cx, column.cz);
+    for (const sy of column.slots.keys()) {
+      if (queued.has(`${key},${sy}`)) return true;
+    }
+    return false;
+  }
+
   prepareFrame(camera: THREE.PerspectiveCamera): void {
     camera.updateMatrixWorld();
     this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    // A fixed camera needs a fresh range only when new batches enter the scene.
+    if (!this.rangesDirty && this.lastProjection.equals(this.projection)) return;
+    this.lastProjection.copy(this.projection);
+    this.rangesDirty = false;
     this.frustum.setFromProjectionMatrix(this.projection, camera.coordinateSystem, camera.reversedDepth);
     for (const column of this.columns.values()) {
       for (const { mesh, sections } of column.batches) {

@@ -102,11 +102,15 @@ export class InputManager {
     try {
       const result = el.requestPointerLock() as unknown as Promise<void> | undefined;
       if (result && typeof result.catch === 'function') {
-        result.catch(() => {
-          // Pointer lock rejection (e.g. user pressed Escape immediately) is non-fatal.
+        result.catch((error) => {
+          if (this.attached && !this.isGameplayActive()) {
+            console.warn('[WebCraft] Pointer lock rejected', error);
+            this.handlePointerLockError();
+          }
         });
       }
-    } catch {
+    } catch (error) {
+      console.warn('[WebCraft] Pointer lock rejected', error);
       this.handlePointerLockError();
     }
   }

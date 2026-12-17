@@ -113,7 +113,7 @@ function validateBlockEntityEntries(
   return entries;
 }
 
-function parseChunkRaw(raw: Uint8Array, label: string): ParsedChunkRaw {
+function parseChunkRaw(raw: Uint8Array, label: string, hydrate = true): ParsedChunkRaw {
   if (!(raw instanceof Uint8Array)) {
     throw new ChunkFormatError('invalid-header', `Chunk ${label} payload is not a Uint8Array`);
   }
@@ -190,10 +190,11 @@ function parseChunkRaw(raw: Uint8Array, label: string): ParsedChunkRaw {
       }
       entries = validateBlockEntityEntries(parsed, label);
       offset += byteLen;
-    } else if (offset > byteLength) {
-      throw new ChunkFormatError('truncated', `Truncated WebCraft chunk binary for chunk ${label}`);
     }
 
+    // Save reads validate boundaries and entities on the main thread. Only the
+    // worker needs to allocate voxel arrays and count the non-air blocks.
+    if (!hydrate) continue;
     const sub = new SubChunk(sy, false);
     const blocks = sub.blocks;
     let nonEmpty = 0;
@@ -229,7 +230,7 @@ function parseChunkRaw(raw: Uint8Array, label: string): ParsedChunkRaw {
  * power buffer, block entity table, or trailing length are invalid.
  */
 export function validateChunkRaw(raw: Uint8Array): void {
-  parseChunkRaw(raw, 'payload');
+  parseChunkRaw(raw, 'payload', false);
 }
 
 /**

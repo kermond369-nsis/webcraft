@@ -145,6 +145,7 @@ export function createBlockInteraction(game: Game): NonNullable<PlayerWorldAcces
         game.input.exitPointerLock();
       }
 
+      game.mobileControls.setGameplayOverlayVisible(false);
       game.hud.openContainer(result.openContainer, {
         onContainerSlotsChange: (pos, slots) => {
           game.redstoneEngine.setContainerSlots(pos[0], pos[1], pos[2], slots);

@@ -54,6 +54,7 @@ export function togglePauseMenu(game: Game): void {
       game.suppressPauseOnUnlock = true;
       game.input.exitPointerLock();
     }
+    game.mobileControls.setGameplayOverlayVisible(false);
     game.menuOverlay.show(true);
   }
 }

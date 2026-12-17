@@ -604,6 +604,7 @@ export function getInteractionHint(blockId: BlockId | number, meta: number): str
  * in headless Node unit tests!
  */
 export interface RedstoneWorldAccess {
+  isChunkLoaded?(cx: number, cz: number): boolean;
   getBlock(x: number, y: number, z: number): BlockId;
   getMeta(x: number, y: number, z: number): number;
   getPower(x: number, y: number, z: number): number;
