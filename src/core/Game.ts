@@ -29,7 +29,7 @@ import {
   isPowderSnow,
   isSolid,
 } from '../voxel/BlockRegistry';
-import { chunkKey, MAX_Y, MIN_Y, type Chunk } from '../voxel/Chunk';
+import { MAX_Y, MIN_Y, worldToChunkCoord, type Chunk } from '../voxel/Chunk';
 import { ChunkManager } from '../voxel/ChunkManager';
 import { getSpawnPoint } from '../world/WorldGenerator';
 import { buildTextureAtlas, type TextureAtlasResult } from '../renderer/TextureAtlasBuilder';
@@ -179,18 +179,13 @@ export class Game {
   private sculkStepTickCooldown = 0;
 
   private saveAvailable = false;
-  private saveInFlight = false;
+  private savesInFlight = 0;
   private initialized = false;
   private disposed = false;
   private resettingWorld = false;
+  private respawnPending = false;
   private hasEnteredWorld = false;
   private suppressPauseOnUnlock = false;
-
-  /**
-   * Short-lived cache of raw chunk bytes currently being written on unload,
-   * preventing a race if the player immediately re-enters an unloading chunk.
-   */
-  private readonly pendingUnloadWrites = new Map<string, Uint8Array>();
 
   /** Tracks loaded chunk keys already scanned by RedstoneEngine & FluidSystem. */
   private readonly scannedChunkKeys = new Set<string>();
@@ -875,7 +870,8 @@ export class Game {
       seed: this.seed,
       materials: this.voxelMaterials,
       renderDistance: this.renderDistance,
-      loadSavedChunk: (cx, cz) => this.loadSavedChunkSafe(cx, cz),
+      loadSavedChunk: (cx, cz) =>
+        this.saveAvailable ? this.saveManager.loadChunkData(this.worldId, cx, cz) : null,
       onChunkUnload: (chunk) => this.handleChunkUnload(chunk),
     });
 
@@ -1420,14 +1416,12 @@ export class Game {
         this.dropHeldItem(false);
       },
       onActiveChange: (active) => {
-        this.input.setVirtualControlsActive(active);
         if (active && this.input.isPointerLocked()) {
           this.suppressPauseOnUnlock = true;
           this.input.exitPointerLock();
         }
       },
     });
-    this.input.setVirtualControlsActive(this.mobileControls.isActive());
 
     this.debugOverlay = new DebugOverlay(
       this.roots.debugRoot,
@@ -1720,35 +1714,35 @@ export class Game {
 
   /** Respawns the player after death at their Bed respawn point (if intact) or safe world spawn. */
   public respawnPlayer(): void {
+    if (this.respawnPending || this.resettingWorld || this.disposed) return;
     this.sound.unlock();
-    this.hud.hideDeathScreen();
-    this.survivalVitals.respawn();
-    this.statusEffects.clearAll();
-    this.bowDrawing = false;
-    this.bowDrawSec = 0;
 
-    let targetPos: Vec3 | null = null;
     const savedRespawn = this.survivalVitals.getRespawnPos();
-    if (savedRespawn) {
-      if (savedRespawn.bedPos) {
-        const [bx, by, bz] = savedRespawn.bedPos;
-        if (this.chunkManager.getBlock(bx, by, bz) === BlockId.RED_BED) {
-          targetPos = savedRespawn.pos;
-        } else {
-          this.survivalVitals.setRespawnPos(null);
-          this.hud.showToast('床已被破坏，已返回初始重生点', 'info', 2000);
-        }
-      } else {
-        targetPos = savedRespawn.pos;
+    const anchor = savedRespawn?.bedPos ?? savedRespawn?.pos;
+    if (anchor && !this.ensureRespawnChunk(anchor)) return;
+
+    let targetPos = savedRespawn?.pos;
+    if (savedRespawn?.bedPos) {
+      const [bx, by, bz] = savedRespawn.bedPos;
+      if (this.chunkManager.getBlock(bx, by, bz) !== BlockId.RED_BED) {
+        this.survivalVitals.setRespawnPos(null);
+        targetPos = undefined;
+        this.hud.showToast('床已被破坏，已返回初始重生点', 'info', 2000);
       }
     }
 
     if (!targetPos) {
       const spawn = getSpawnPoint(this.seed);
+      if (!this.ensureRespawnChunk(spawn)) return;
       const safeY = this.resolveSafeSpawnY(spawn[0], spawn[1], spawn[2]);
       targetPos = [spawn[0], safeY, spawn[2]];
     }
 
+    this.hud.hideDeathScreen();
+    this.survivalVitals.respawn();
+    this.statusEffects.clearAll();
+    this.bowDrawing = false;
+    this.bowDrawSec = 0;
     this.player.setPosition(targetPos);
     this.player.setRotation(0, -0.18);
     this.player.setModifiers({ isDead: false, hurtTilt: 0 });
@@ -1766,6 +1760,32 @@ export class Game {
     if (!this.menuOverlay.isVisible() && !this.mobileControls.isActive()) {
       this.input.requestPointerLock();
     }
+  }
+
+  // An unloaded bed reads as air. Resume the same checks once its terrain is available.
+  private ensureRespawnChunk([x, , z]: Vec3): boolean {
+    const cx = worldToChunkCoord(x);
+    const cz = worldToChunkCoord(z);
+    if (this.chunkManager.isChunkLoaded(cx, cz)) return true;
+
+    this.respawnPending = true;
+    const loading = this.chunkManager.ensureSpawnChunksLoaded(x, z).catch((err) => {
+      console.warn('[WebCraft] Failed to load respawn area:', err);
+    });
+    void loading.then(() => {
+      this.respawnPending = false;
+      if (this.disposed || this.resettingWorld) return;
+      if (this.chunkManager.isChunkLoaded(cx, cz)) {
+        this.respawnPlayer();
+        return;
+      }
+      this.hud.showDeathScreen(
+        '重生点加载失败，请重试',
+        () => this.respawnPlayer(),
+        () => this.returnToMainMenuFromDeath(),
+      );
+    });
+    return false;
   }
 
   /**
@@ -1795,7 +1815,6 @@ export class Game {
     this.mobileControlsMode = mode;
     this.mobileControls.setMode(mode);
     this.menuOverlay.setMobileControlsMode(mode);
-    this.input.setVirtualControlsActive(this.mobileControls.isActive());
     const labels: Record<MobileControlsMode, string> = {
       auto: '自动检测',
       on: '已开启',
@@ -1915,7 +1934,7 @@ export class Game {
     const dt = Math.min(0.05, rawFrameMs / 1000);
 
     const isDead = this.survivalVitals.isDead;
-    const isPaused = this.menuOverlay.isVisible() || this.resettingWorld;
+    const isPaused = this.menuOverlay.isVisible() || this.resettingWorld || this.respawnPending;
     const modalOpen = this.hud.isInventoryOpen() || this.hud.isContainerOpen();
     this.mobileControls.setGameplayOverlayVisible(!isPaused && !modalOpen && !isDead);
 
@@ -2017,9 +2036,7 @@ export class Game {
 
     // Ensure Spyglass zoom/overlay closes when paused, in modal, dead, or in 3rd-person
     const spyglassZoom = !isPaused && !modalOpen && !isDead && this.player.isSpyglassZoomActive();
-    if (!spyglassZoom && this.spyglassActive) {
-      this.setSpyglassActive(false);
-    }
+    this.setSpyglassActive(spyglassZoom);
 
     // Smooth optical FOV zoom for Spyglass (72° <-> 16°)
     const targetFov = spyglassZoom ? SPYGLASS_FOV : BASE_FOV;
@@ -2033,7 +2050,7 @@ export class Game {
     }
 
     // 5. Spiral chunk streaming, unloading & scanning for Redstone/Fluid workstations
-    if (!this.resettingWorld) {
+    if (!this.resettingWorld && !this.respawnPending) {
       this.chunkManager.update(this.player.posX, this.player.posZ);
       this.syncLoadedChunksWithSystems();
     }
@@ -2843,9 +2860,6 @@ export class Game {
       this.hud.closeContainer();
     } else if (this.hud.isInventoryOpen()) {
       this.hud.closeInventory();
-      if (!this.mobileControls.isActive()) {
-        this.input.requestPointerLock();
-      }
     } else {
       if (this.input.isPointerLocked()) {
         this.suppressPauseOnUnlock = true;
@@ -2861,9 +2875,6 @@ export class Game {
       this.hud.closeContainer();
     } else if (this.hud.isInventoryOpen()) {
       this.hud.closeInventory();
-      if (!this.mobileControls.isActive()) {
-        this.input.requestPointerLock();
-      }
     } else if (this.menuOverlay.isVisible() && this.hasEnteredWorld) {
       this.resumeGame();
     } else if (!this.menuOverlay.isVisible()) {
@@ -3084,44 +3095,15 @@ export class Game {
     };
   }
 
-  private async loadSavedChunkSafe(cx: number, cz: number): Promise<Uint8Array | null> {
-    const key = chunkKey(cx, cz);
-    const pending = this.pendingUnloadWrites.get(key);
-    if (pending) {
-      return pending.slice();
-    }
-    if (!this.saveAvailable) return null;
-    try {
-      return await this.saveManager.loadChunkData(this.worldId, cx, cz);
-    } catch (err) {
-      console.warn(`[WebCraft] Failed to load saved chunk (${cx}, ${cz}):`, err);
-      return null;
-    }
-  }
-
   private handleChunkUnload(chunk: Chunk): void {
     this.scannedChunkKeys.delete(chunk.key);
     this.redstoneEngine?.unregisterChunk(chunk.cx, chunk.cz);
     this.fluidSystem?.unregisterChunk(chunk.cx, chunk.cz);
 
-    if (!chunk.dirtySave || !this.saveAvailable) return;
-    const raw = chunk.serializeRaw();
-    chunk.dirtySave = false;
-
-    const key = chunk.key;
-    const worldId = this.worldId;
-    this.pendingUnloadWrites.set(key, raw);
-
-    void this.saveManager
-      .saveChunkRaw(worldId, chunk.cx, chunk.cz, raw)
-      .catch((err) => {
-        console.warn(`[WebCraft] Failed to save unloaded chunk ${key}:`, err);
-      })
-      .finally(() => {
-        if (this.pendingUnloadWrites.get(key) === raw) {
-          this.pendingUnloadWrites.delete(key);
-        }
-      });
+    if (!chunk.dirtySave || !this.saveAvailable || this.resettingWorld) return;
+    void this.saveManager.saveChunkData(this.worldId, chunk).catch((err) => {
+      console.warn(`[WebCraft] Failed to save unloaded chunk ${chunk.key}:`, err);
+    });
   }
 
   /** Persists world metadata (including vitals, armor, status effects, dropped items & chunks). */
@@ -3129,16 +3111,13 @@ export class Game {
     reason: 'manual' | 'auto' | 'unload' | 'init' = 'manual',
   ): Promise<number> {
     if (!this.saveAvailable || !this.initialized || this.resettingWorld) return 0;
-    if (this.saveInFlight && reason === 'auto') return 0;
+    if (this.savesInFlight && reason === 'auto') return 0;
 
-    this.saveInFlight = true;
+    this.savesInFlight++;
     try {
       const meta = this.buildWorldSaveMeta();
       const dirtyChunks = this.chunkManager.getDirtyChunks();
-      const [savedCount] = await Promise.all([
-        this.saveManager.saveDirtyChunks(this.worldId, dirtyChunks),
-        this.saveManager.saveWorldMeta(meta),
-      ]);
+      const savedCount = await this.saveManager.saveDirtyChunks(this.worldId, dirtyChunks, meta);
       if (reason === 'auto' && savedCount > 0) {
         this.hud.showToast(`已自动存档 (${savedCount} 区块)`, 'info', 1600);
       }
@@ -3150,11 +3129,12 @@ export class Game {
       }
       return 0;
     } finally {
-      this.saveInFlight = false;
+      this.savesInFlight--;
     }
   }
 
   private async handleManualSave(): Promise<string> {
+    if (this.resettingWorld) return '正在重建世界，请稍后存档';
     if (!this.saveAvailable) {
       return '浏览器禁用 IndexedDB，无法持久存档';
     }
@@ -3168,6 +3148,11 @@ export class Game {
     if (this.resettingWorld) return;
     this.resettingWorld = true;
     try {
+      // Leave the current game intact if deletion fails. The world ID is reused.
+      if (this.saveAvailable) {
+        await this.saveManager.deleteWorld(this.worldId);
+      }
+
       if (this.spyglassActive) {
         this.setSpyglassActive(false);
       }
@@ -3175,7 +3160,6 @@ export class Game {
         this.hud.closeContainer();
       }
       this.hud.hideDeathScreen();
-      this.pendingUnloadWrites.clear();
       this.scannedChunkKeys.clear();
       this.redstoneEngine.reset();
       this.copperSystem.reset();
@@ -3194,14 +3178,6 @@ export class Game {
       this.player.setCameraMode('first');
       this.hud.setCameraMode('first');
 
-      if (this.saveAvailable) {
-        try {
-          await this.saveManager.deleteWorld(this.worldId);
-        } catch (err) {
-          console.warn('[WebCraft] Failed to clear previous world in IndexedDB:', err);
-        }
-      }
-
       this.seed = newSeed;
       this.worldCreatedAt = Date.now();
       this.worldTime = INITIAL_WORLD_TIME;
@@ -3214,7 +3190,7 @@ export class Game {
       this.player.setPosition(spawn);
       this.player.setRotation(0, -0.18);
 
-      this.chunkManager.reset(this.seed, (cx, cz) => this.loadSavedChunkSafe(cx, cz));
+      this.chunkManager.reset(this.seed);
       await this.chunkManager.ensureSpawnChunksLoaded(spawn[0], spawn[2], 1);
       this.syncLoadedChunksWithSystems();
 

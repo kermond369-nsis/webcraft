@@ -206,8 +206,12 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   public setRenderDistance(distance: number): void {
     const next = this.clampRenderDistance(distance);
     if (next === this.renderDistance) return;
+    const shrinking = next < this.renderDistance;
     this.renderDistance = next;
     this.rebuildSpiralOffsets();
+    if (shrinking && this.hasPlayerAnchor) {
+      this.unloadDistantChunks(this.lastPlayerCx, this.lastPlayerCz);
+    }
   }
 
   public setLoadSavedChunkHook(
@@ -656,19 +660,18 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
     const pcx = worldToChunkCoord(Math.floor(playerX));
     const pcz = worldToChunkCoord(Math.floor(playerZ));
-    const movedChunk = !this.hasPlayerAnchor || pcx !== this.lastPlayerCx || pcz !== this.lastPlayerCz;
+    this.updatePlayerAnchor(pcx, pcz);
+    this.scheduleSpiralLoads(pcx, pcz);
+    this.processBorderRemeshBudget();
+  }
 
+  private updatePlayerAnchor(pcx: number, pcz: number): void {
+    if (this.hasPlayerAnchor && pcx === this.lastPlayerCx && pcz === this.lastPlayerCz) return;
     this.lastPlayerCx = pcx;
     this.lastPlayerCz = pcz;
     this.hasPlayerAnchor = true;
-
-    if (movedChunk) {
-      this.workerPool.reprioritize(pcx, pcz);
-      this.unloadDistantChunks(pcx, pcz);
-    }
-
-    this.scheduleSpiralLoads(pcx, pcz);
-    this.processBorderRemeshBudget();
+    this.workerPool.reprioritize(pcx, pcz);
+    this.unloadDistantChunks(pcx, pcz);
   }
 
   /**
@@ -679,9 +682,8 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
   public ensureSpawnChunksLoaded(worldX: number, worldZ: number, radius = 1): Promise<void> {
     const pcx = worldToChunkCoord(Math.floor(worldX));
     const pcz = worldToChunkCoord(Math.floor(worldZ));
-    this.lastPlayerCx = pcx;
-    this.lastPlayerCz = pcz;
-    this.hasPlayerAnchor = true;
+    this.updatePlayerAnchor(pcx, pcz);
+    const epoch = this.epoch;
 
     const waiters: Array<Promise<void>> = [];
     for (let dz = -radius; dz <= radius; dz++) {
@@ -708,6 +710,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
     if (waiters.length === 0) return Promise.resolve();
     return Promise.all(waiters).then(() => {
+      if (epoch !== this.epoch) return;
       // Flush any border-stitch re-meshes around spawn immediately
       this.processBorderRemeshBudget(16);
     });
@@ -736,10 +739,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.batchLightCoords.clear();
 
     // Release any pending spawn waiters
-    for (const resolvers of this.chunkLoadWaiters.values()) {
-      for (const fn of resolvers) fn();
-    }
-    this.chunkLoadWaiters.clear();
+    for (const key of this.chunkLoadWaiters.keys()) this.resolveChunkWaiters(key);
 
     // Dispose all geometries and remove meshes from scene
     for (const key of Array.from(this.chunks.keys())) {
@@ -758,6 +758,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     this.disposed = true;
     this.epoch++;
     this.workerPool.dispose();
+    for (const key of this.chunkLoadWaiters.keys()) this.resolveChunkWaiters(key);
 
     for (const key of Array.from(this.meshBundles.keys())) {
       this.disposeChunkMeshes(key);
@@ -845,6 +846,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
       if (dx * dx + dz * dz > cancelDistSq) {
         if (this.workerPool.cancelPending(key)) {
           this.inFlight.delete(key);
+          this.resolveChunkWaiters(key);
         }
       }
     }
@@ -874,10 +876,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     const reqSeed = this.seed;
 
     const dispatchToWorker = (rawData: Uint8Array | null | undefined, fromSave: boolean): void => {
-      if (this.disposed || reqEpoch !== this.epoch) {
-        this.inFlight.delete(key);
-        return;
-      }
+      if (this.disposed || reqEpoch !== this.epoch) return;
 
       // Drop if player moved far away while waiting on IndexedDB
       if (this.hasPlayerAnchor) {
@@ -886,6 +885,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
         const maxR = this.renderDistance + 2;
         if (dx * dx + dz * dz > maxR * maxR) {
           this.inFlight.delete(key);
+          this.resolveChunkWaiters(key);
           return;
         }
       }
@@ -905,6 +905,7 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
 
       if (!queued) {
         this.inFlight.delete(key);
+        this.resolveChunkWaiters(key);
       }
     };
 
@@ -923,6 +924,14 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
           dispatchToWorker(raw, raw !== null && raw.byteLength > 0);
         })
         .catch((err) => {
+          if (this.disposed || reqEpoch !== this.epoch) return;
+          // A failed read cannot confirm whether a saved bed was destroyed.
+          if (this.chunkLoadWaiters.has(key)) {
+            console.warn(`[ChunkManager] Failed to read spawn chunk ${key}:`, err);
+            this.inFlight.delete(key);
+            this.resolveChunkWaiters(key);
+            return;
+          }
           console.warn(`[ChunkManager] loadSavedChunk failed for ${key}, generating from seed:`, err);
           dispatchToWorker(null, false);
         });
@@ -936,13 +945,11 @@ export class ChunkManager implements WorldLightAccessor, WorldMeshAccessor {
     reqEpoch: number,
     fromSave: boolean,
   ): void {
+    // The new world may already be waiting for a different request at these coordinates.
+    if (this.disposed || reqEpoch !== this.epoch) return;
+
     const key = chunkKey(res.cx, res.cz);
     this.inFlight.delete(key);
-
-    if (this.disposed || reqEpoch !== this.epoch) {
-      this.resolveChunkWaiters(key);
-      return;
-    }
 
     if (res.error) {
       console.error(`[ChunkManager] Worker failed on chunk ${key}: ${res.error}`);

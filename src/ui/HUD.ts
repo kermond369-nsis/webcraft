@@ -728,9 +728,9 @@ export class HUD {
 
     this.deathRespawnBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const cb = this.deathOnRespawn;
-      this.hideDeathScreen();
-      cb?.();
+      this.deathRespawnBtn.disabled = true;
+      this.deathRespawnBtn.textContent = '重生中…';
+      this.deathOnRespawn?.();
     });
     this.deathMenuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1200,6 +1200,8 @@ export class HUD {
   ): void {
     this.deathOnRespawn = onRespawn;
     this.deathOnMainMenu = onMainMenu;
+    this.deathRespawnBtn.disabled = false;
+    this.deathRespawnBtn.textContent = '重生';
     this.deathCauseEl.textContent = deathMessage || '你死了';
 
     if (this.inventoryOpen) {

@@ -361,6 +361,8 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
 export class SaveManager {
   private db: IDBDatabase | null = null;
   private initPromise: Promise<void> | null = null;
+  private writeTail: Promise<void> = Promise.resolve();
+  private readonly pendingChunks = new Map<string, StoredChunkRecord>();
 
   public isInitialized(): boolean {
     return this.db !== null;
@@ -417,6 +419,13 @@ export class SaveManager {
     return this.db;
   }
 
+  // Reserve the write order before compression. A failed write must not block a retry.
+  private queueWrite(write: () => Promise<void>): Promise<void> {
+    const result = this.writeTail.then(write);
+    this.writeTail = result.catch(() => {});
+    return result;
+  }
+
   public async loadWorldMeta(worldId: string): Promise<WorldSaveMeta | null> {
     const db = await this.ensureDb();
     const tx = db.transaction(WORLDS_STORE, 'readonly');
@@ -428,15 +437,7 @@ export class SaveManager {
   }
 
   public async saveWorldMeta(meta: WorldSaveMeta): Promise<void> {
-    const db = await this.ensureDb();
-    const record: WorldSaveMeta = {
-      ...sanitizeWorldSaveMeta(meta),
-      updatedAt: Date.now(),
-    };
-
-    const tx = db.transaction(WORLDS_STORE, 'readwrite');
-    tx.objectStore(WORLDS_STORE).put(record);
-    await transactionDone(tx);
+    await this.saveDirtyChunks(meta.id, [], meta);
   }
 
   public async listWorlds(): Promise<WorldSaveMeta[]> {
@@ -459,8 +460,12 @@ export class SaveManager {
     cx: number,
     cz: number,
   ): Promise<Uint8Array | null> {
-    const db = await this.ensureDb();
     const key = formatSavedChunkKey(worldId, cx, cz);
+    // The worker takes ownership of the returned buffer. Keep the queued snapshot intact.
+    const pending = this.pendingChunks.get(key);
+    if (pending) return pending.payload.slice();
+
+    const db = await this.ensureDb();
     const tx = db.transaction(CHUNKS_STORE, 'readonly');
     const record = await requestToPromise<StoredChunkRecord | undefined>(
       tx.objectStore(CHUNKS_STORE).get(key),
@@ -488,27 +493,13 @@ export class SaveManager {
    * Clears `chunk.dirtySave` atomically against concurrent edits.
    */
   public async saveChunkData(worldId: string, chunk: Chunk): Promise<void> {
-    const db = await this.ensureDb();
     const raw = chunk.serializeRaw();
     const wasDirty = chunk.dirtySave;
     // Clear dirty flag before async I/O so any edit occurring during save re-marks it dirty
     chunk.dirtySave = false;
 
     try {
-      const { encoding, payload } = await compressBytes(raw);
-      const record: StoredChunkRecord = {
-        key: formatSavedChunkKey(worldId, chunk.cx, chunk.cz),
-        worldId,
-        cx: chunk.cx,
-        cz: chunk.cz,
-        encoding,
-        payload,
-        updatedAt: Date.now(),
-      };
-
-      const tx = db.transaction(CHUNKS_STORE, 'readwrite');
-      tx.objectStore(CHUNKS_STORE).put(record);
-      await transactionDone(tx);
+      await this.writeSnapshot(worldId, [{ cx: chunk.cx, cz: chunk.cz, raw }]);
     } catch (err) {
       if (wasDirty) {
         chunk.dirtySave = true;
@@ -526,108 +517,123 @@ export class SaveManager {
     cz: number,
     raw: Uint8Array,
   ): Promise<void> {
-    const db = await this.ensureDb();
-    const { encoding, payload } = await compressBytes(raw);
-    const record: StoredChunkRecord = {
-      key: formatSavedChunkKey(worldId, cx, cz),
-      worldId,
-      cx,
-      cz,
-      encoding,
-      payload,
-      updatedAt: Date.now(),
-    };
-
-    const tx = db.transaction(CHUNKS_STORE, 'readwrite');
-    tx.objectStore(CHUNKS_STORE).put(record);
-    await transactionDone(tx);
+    await this.writeSnapshot(worldId, [{ cx, cz, raw: raw.slice() }]);
   }
 
   /**
    * Compresses and batch-saves all chunks in `chunks` that have `dirtySave === true`
-   * inside a single IndexedDB write transaction.
+   * together with optional player/world metadata in a single IndexedDB transaction.
    *
    * @returns Number of dirty chunks persisted.
    */
   public async saveDirtyChunks(
     worldId: string,
     chunks: Iterable<Chunk>,
+    meta?: WorldSaveMeta,
   ): Promise<number> {
-    const dirtyEntries: Array<{ chunk: Chunk; raw: Uint8Array }> = [];
-    for (const chunk of chunks) {
-      if (chunk.dirtySave) {
-        dirtyEntries.push({ chunk, raw: chunk.serializeRaw() });
-        chunk.dirtySave = false;
-      }
-    }
-
-    if (dirtyEntries.length === 0) return 0;
+    const dirty = Array.from(chunks).filter((chunk) => chunk.dirtySave);
+    if (!dirty.length && !meta) return 0;
+    const entries = dirty.map((chunk) => ({
+      cx: chunk.cx,
+      cz: chunk.cz,
+      raw: chunk.serializeRaw(),
+    }));
+    for (const chunk of dirty) chunk.dirtySave = false;
 
     try {
-      const db = await this.ensureDb();
-      const now = Date.now();
-      const compressedRecords: StoredChunkRecord[] = await Promise.all(
-        dirtyEntries.map(async ({ chunk, raw }) => {
-          const { encoding, payload } = await compressBytes(raw);
-          return {
-            key: formatSavedChunkKey(worldId, chunk.cx, chunk.cz),
-            worldId,
-            cx: chunk.cx,
-            cz: chunk.cz,
-            encoding,
-            payload,
-            updatedAt: now,
-          };
-        }),
-      );
+      await this.writeSnapshot(worldId, entries, meta);
+      return dirty.length;
+    } catch (err) {
+      for (const chunk of dirty) chunk.dirtySave = true;
+      throw err;
+    }
+  }
 
-      const tx = db.transaction(CHUNKS_STORE, 'readwrite');
-      const store = tx.objectStore(CHUNKS_STORE);
-      for (const record of compressedRecords) {
-        store.put(record);
+  private writeSnapshot(
+    worldId: string,
+    entries: Array<{ cx: number; cz: number; raw: Uint8Array }>,
+    meta?: WorldSaveMeta,
+  ): Promise<void> {
+    const updatedAt = Date.now();
+    const world = meta && { ...sanitizeWorldSaveMeta(meta), updatedAt };
+    // Capture older candidates before staging this snapshot. Retry only failures
+    // still pending when this write reaches the front of the queue.
+    const retries = world ? this.pendingForWorld(worldId) : [];
+    const records: StoredChunkRecord[] = [];
+    for (const { cx, cz, raw } of entries) {
+      const key = formatSavedChunkKey(worldId, cx, cz);
+      const record: StoredChunkRecord = {
+        key, worldId, cx, cz, encoding: 'raw', payload: raw, updatedAt,
+      };
+      this.pendingChunks.set(key, record);
+      records.push(record);
+    }
+
+    return this.queueWrite(async () => {
+      const db = await this.ensureDb();
+      for (const record of retries) {
+        if (this.pendingChunks.get(record.key) === record) records.push(record);
+      }
+      const compressed = await Promise.all(
+        records.map(async (record) => ({
+          ...record,
+          ...(await compressBytes(record.payload)),
+        })),
+      );
+      const stores = world ? [WORLDS_STORE, CHUNKS_STORE] : [CHUNKS_STORE];
+      const tx = db.transaction(stores, 'readwrite');
+      try {
+        if (world) tx.objectStore(WORLDS_STORE).put(world);
+        const store = tx.objectStore(CHUNKS_STORE);
+        for (const record of compressed) store.put(record);
+      } catch (err) {
+        tx.abort();
+        throw err;
       }
       await transactionDone(tx);
-      return compressedRecords.length;
-    } catch (err) {
-      for (const { chunk } of dirtyEntries) {
-        chunk.dirtySave = true;
+      this.clearPending(records);
+    });
+  }
+
+  private pendingForWorld(worldId: string): StoredChunkRecord[] {
+    return Array.from(this.pendingChunks.values()).filter((record) => record.worldId === worldId);
+  }
+
+  private clearPending(records: StoredChunkRecord[]): void {
+    for (const record of records) {
+      if (this.pendingChunks.get(record.key) === record) {
+        this.pendingChunks.delete(record.key);
       }
-      throw err;
     }
   }
 
   /**
    * Deletes a world's metadata and all associated chunk records from IndexedDB.
    */
-  public async deleteWorld(worldId: string): Promise<void> {
+  public deleteWorld(worldId: string): Promise<void> {
+    const pending = this.pendingForWorld(worldId);
+    return this.queueWrite(async () => {
+      await this.deleteWorldRecords(worldId);
+      this.clearPending(pending);
+    });
+  }
+
+  private async deleteWorldRecords(worldId: string): Promise<void> {
     const db = await this.ensureDb();
     const tx = db.transaction([WORLDS_STORE, CHUNKS_STORE], 'readwrite');
     tx.objectStore(WORLDS_STORE).delete(worldId);
 
     const chunkStore = tx.objectStore(CHUNKS_STORE);
-    await new Promise<void>((resolve, reject) => {
-      let cursorReq: IDBRequest<IDBCursorWithValue | null>;
-      if (chunkStore.indexNames.contains('by_world')) {
-        cursorReq = chunkStore.index('by_world').openCursor(IDBKeyRange.only(worldId));
-      } else {
-        cursorReq = chunkStore.openCursor(
-          IDBKeyRange.bound(`${worldId}:`, `${worldId}:\uffff`),
-        );
+    const cursorReq = chunkStore.indexNames.contains('by_world')
+      ? chunkStore.index('by_world').openCursor(IDBKeyRange.only(worldId))
+      : chunkStore.openCursor(IDBKeyRange.bound(`${worldId}:`, `${worldId}:\uffff`));
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
       }
-
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        } else {
-          resolve();
-        }
-      };
-      cursorReq.onerror = () =>
-        reject(cursorReq.error ?? new Error('Failed deleting world chunks'));
-    });
-
+    };
     await transactionDone(tx);
   }
 

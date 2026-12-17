@@ -24,7 +24,6 @@ const MAX_MOUSE_DELTA_SPIKE = 240;
 
 export class InputManager {
   private targetElement: HTMLElement | null = null;
-  private pointerLocked: boolean = false;
   private keysDown: Set<string> = new Set();
   private keysPressed: Set<string> = new Set();
 
@@ -108,7 +107,7 @@ export class InputManager {
         });
       }
     } catch {
-      // Ignore environments where PointerLock is unavailable.
+      this.handlePointerLockError();
     }
   }
 
@@ -117,6 +116,7 @@ export class InputManager {
     if (document.pointerLockElement) {
       try {
         document.exitPointerLock();
+        this.resetState();
       } catch {
         // Ignore if already unlocked.
       }
@@ -124,7 +124,8 @@ export class InputManager {
   }
 
   public isPointerLocked(): boolean {
-    return this.pointerLocked;
+    // The DOM reflects unlock before the queued pointerlockchange event fires.
+    return this.targetElement !== null && document.pointerLockElement === this.targetElement;
   }
 
   /**
@@ -132,6 +133,9 @@ export class InputManager {
    * When active, PlayerController accepts touch movement/look/actions without PointerLock.
    */
   public setVirtualControlsActive(active: boolean): void {
+    if (this.virtualControlsActive && !active && !this.isPointerLocked()) {
+      this.resetState();
+    }
     this.virtualControlsActive = active;
     if (!active) {
       this.virtualMoveX = 0;
@@ -149,7 +153,7 @@ export class InputManager {
 
   /** Returns true when either desktop PointerLock or Mobile Touch gameplay controls are active. */
   public isGameplayActive(): boolean {
-    return this.pointerLocked || this.virtualControlsActive;
+    return this.virtualControlsActive || this.isPointerLocked();
   }
 
   // --- Phase 4 Virtual Touch Input Injection Hooks ---
@@ -388,12 +392,15 @@ export class InputManager {
       return;
     }
 
-    if (this.pointerLocked && GAME_PREVENT_DEFAULT_KEYS.has(e.code)) {
+    if (this.isPointerLocked() && GAME_PREVENT_DEFAULT_KEYS.has(e.code)) {
       e.preventDefault();
     }
 
     if (!e.repeat) {
-      this.keysPressed.add(e.code);
+      // Menu shortcuts are dispatched below, but gameplay must not replay them on resume.
+      if (this.isGameplayActive()) {
+        this.keysPressed.add(e.code);
+      }
       for (const listener of this.keyDownListeners) {
         listener(e.code, e);
       }
@@ -410,9 +417,7 @@ export class InputManager {
   };
 
   private handlePointerLockChange = (): void => {
-    const locked =
-      this.targetElement !== null && document.pointerLockElement === this.targetElement;
-    this.pointerLocked = locked;
+    const locked = this.isPointerLocked();
     if (!locked) {
       this.resetState();
     } else {
@@ -426,11 +431,12 @@ export class InputManager {
   };
 
   private handlePointerLockError = (): void => {
-    this.pointerLocked = false;
+    // Reuse the unlock path so a rejected request leaves a visible resume action.
+    if (!this.isGameplayActive()) this.handlePointerLockChange();
   };
 
   private handleMouseMove = (e: MouseEvent): void => {
-    if (!this.pointerLocked) return;
+    if (!this.isPointerLocked()) return;
     const mx = e.movementX || 0;
     const my = e.movementY || 0;
     if (Math.abs(mx) <= MAX_MOUSE_DELTA_SPIKE && Math.abs(my) <= MAX_MOUSE_DELTA_SPIKE) {
@@ -440,7 +446,7 @@ export class InputManager {
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (!this.pointerLocked) return;
+    if (!this.isPointerLocked()) return;
     if (e.button === 0) {
       this.leftButtonDown = true;
       this.leftClickQueued = true;
@@ -459,7 +465,7 @@ export class InputManager {
   };
 
   private handleWheel = (e: WheelEvent): void => {
-    if (!this.pointerLocked) return;
+    if (!this.isPointerLocked()) return;
     e.preventDefault();
     this.wheelDeltaY += e.deltaY;
   };
