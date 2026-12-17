@@ -18,9 +18,8 @@ function compareTicks(a: ScheduledTickData, b: ScheduledTickData): number {
 }
 
 /**
- * Fixed 20 TPS simulation clock & deterministic binary min-heap tick queue.
- * Ready for Phase 2 Redstone (repeaters, torches, pistons, observers) and
- * Phase 3 Copper / Water / Block updates with full save/load persistence.
+ * Redstone clock and deterministic binary min-heap. Its speed and pause state
+ * are independent of the 20 TPS world loop.
  */
 export class TickScheduler {
   private heap: ScheduledTickData[] = [];
@@ -28,17 +27,17 @@ export class TickScheduler {
   private nextSeqId: number = 1;
 
   constructor(initialTick: number = 0) {
-    this.currentTick = Math.max(0, Math.floor(initialTick));
+    this.setCurrentTick(initialTick);
   }
 
-  /** Current simulation game tick counter (increments at 20 TPS). */
+  /** Current redstone scheduler tick. */
   public getCurrentTick(): number {
     return this.currentTick;
   }
 
   /** Sets the current game tick (used when loading a saved world). */
   public setCurrentTick(tick: number): void {
-    this.currentTick = Math.max(0, Math.floor(tick));
+    this.currentTick = Number.isSafeInteger(tick) && tick >= 0 ? tick : 0;
   }
 
   /** Advances the tick counter by 1 and returns the new tick number. */
@@ -122,7 +121,7 @@ export class TickScheduler {
       this.setCurrentTick(currentTick);
     }
     this.heap.length = 0;
-    let maxSeq = this.nextSeqId - 1;
+    let maxSeq = 0;
     for (const t of ticks) {
       const copy: ScheduledTickData = {
         x: t.x,

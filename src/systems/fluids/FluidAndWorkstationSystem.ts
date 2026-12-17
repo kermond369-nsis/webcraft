@@ -467,8 +467,8 @@ export class FluidAndWorkstationSystem {
   }
 
   /** Clears all runtime queues and tracked workstation sets on world reload/reset. */
-  public reset(): void {
-    this.lastTick = 0;
+  public reset(currentTick = 0): void {
+    this.lastTick = currentTick;
     this.fluidQueue.clear();
     this.activeFurnaces.clear();
     this.activeBrewingStands.clear();

@@ -163,6 +163,7 @@ export class Game {
   private renderDistance = DEFAULT_RENDER_DISTANCE;
   private gameMode: GameMode = 'survival';
   private worldTime = INITIAL_WORLD_TIME;
+  private worldTick = 0;
 
   private spyglassActive = false;
   private currentFov = BASE_FOV;
@@ -791,6 +792,7 @@ export class Game {
     let initialWearingSnowBoots = false;
     let initialMobileControlsMode: MobileControlsMode = 'auto';
     const isFreshWorld = savedMeta === null;
+    this.restoreClocks(savedMeta);
 
     if (savedMeta) {
       this.worldName = savedMeta.name || DEFAULT_WORLD_NAME;
@@ -800,10 +802,6 @@ export class Game {
       this.renderDistance = this.clampRenderDistance(
         savedMeta.renderDistance ?? DEFAULT_RENDER_DISTANCE,
       );
-      this.worldTime = Number.isFinite(savedMeta.worldTime)
-        ? savedMeta.worldTime
-        : INITIAL_WORLD_TIME;
-      this.tickScheduler.deserialize(savedMeta.scheduledTicks ?? [], savedMeta.gameTick ?? 0);
 
       if (savedMeta.weather === 'thunderstorm' || savedMeta.weather === 'clear') {
         initialWeather = savedMeta.weather;
@@ -836,8 +834,6 @@ export class Game {
       this.worldCreatedAt = Date.now();
       this.gameMode = 'survival';
       this.renderDistance = DEFAULT_RENDER_DISTANCE;
-      this.worldTime = INITIAL_WORLD_TIME;
-      this.tickScheduler.setCurrentTick(0);
       this.inventory.applyStarterKit();
       initialPos = getSpawnPoint(this.seed);
     }
@@ -1329,6 +1325,7 @@ export class Game {
     this.lastDayFactor = initAtm.dayFactor;
 
     // 7. Pre-load 3×3 chunks around spawn before first frame and scan saved Hoppers & Workstations
+    this.fluidSystem.reset(this.worldTick);
     await this.chunkManager.ensureSpawnChunksLoaded(initialPos[0], initialPos[2], 1);
     this.syncLoadedChunksWithSystems();
 
@@ -1532,6 +1529,10 @@ export class Game {
   /** Exposes current game tick count. */
   public getGameTick(): number {
     return this.tickScheduler.getCurrentTick();
+  }
+
+  public getWorldTick(): number {
+    return this.worldTick;
   }
 
   /** Exposes the live RedstoneEngine instance. */
@@ -1939,16 +1940,7 @@ export class Game {
     this.mobileControls.setGameplayOverlayVisible(!isPaused && !modalOpen && !isDead);
 
     // 1. Fixed 20 TPS simulation clock
-    if (!isPaused) {
-      this.tickAccumulatorMs = Math.min(
-        MAX_ACCUMULATOR_MS,
-        this.tickAccumulatorMs + Math.min(MAX_ACCUMULATOR_MS, rawFrameMs),
-      );
-      while (this.tickAccumulatorMs >= TICK_MS) {
-        this.stepSimulationSlot();
-        this.tickAccumulatorMs -= TICK_MS;
-      }
-    }
+    this.advanceSimulation(rawFrameMs, isPaused);
 
     // 2. Intercept direct right-click on a targeted Axolotl (petting -> Regeneration I!)
     this.targetedAxolotl = null;
@@ -2243,7 +2235,8 @@ export class Game {
         playerYaw: this.player.yaw,
         playerPitch: this.player.pitch,
         gameMode: this.gameMode,
-        worldTick: this.tickScheduler.getCurrentTick(),
+        worldTick: this.worldTick,
+        redstoneTick: this.getGameTick(),
         worldTime: this.worldTime,
         isFlying: this.player.isFlying,
         isSneaking: this.player.isSneaking,
@@ -2277,7 +2270,31 @@ export class Game {
   /**
    * Executes one 50ms fixed simulation slot (20 Hz).
    */
+  private restoreClocks(meta?: WorldSaveMeta | null): void {
+    this.tickScheduler.deserialize(meta?.scheduledTicks ?? [], meta?.gameTick ?? 0);
+    const tick = meta?.worldTick;
+    this.worldTick = tick !== undefined && Number.isSafeInteger(tick) && tick >= 0
+      ? tick : this.getGameTick();
+    this.worldTime = meta && Number.isFinite(meta.worldTime)
+      ? ((Math.floor(meta.worldTime) % DAY_LENGTH_TICKS) + DAY_LENGTH_TICKS) % DAY_LENGTH_TICKS
+      : INITIAL_WORLD_TIME;
+    this.tickAccumulatorMs = 0;
+    this.daylightSyncCounter = 0;
+    this.sculkStepDistAccum = 0;
+    this.sculkStepTickCooldown = 0;
+  }
+
+  private advanceSimulation(elapsedMs: number, paused: boolean): void {
+    if (paused) return;
+    this.tickAccumulatorMs = Math.min(MAX_ACCUMULATOR_MS, this.tickAccumulatorMs + elapsedMs);
+    while (this.tickAccumulatorMs >= TICK_MS) {
+      this.stepSimulationSlot();
+      this.tickAccumulatorMs -= TICK_MS;
+    }
+  }
+
   private stepSimulationSlot(): void {
+    this.worldTick++;
     this.worldTime = (this.worldTime + 1) % DAY_LENGTH_TICKS;
     const playerPos = this.player.getPosition();
     const isStorming = this.weatherSystem.getWeather() === 'thunderstorm';
@@ -2297,7 +2314,7 @@ export class Game {
       this.redstoneEngine.tick();
     }
 
-    const currentTick = this.tickScheduler.getCurrentTick();
+    const currentTick = this.worldTick;
 
     // 2. World systems: Copper, Weather, Caves, Fluids/Workstations/Farming
     this.copperSystem.tick(currentTick, playerPos);
@@ -2729,7 +2746,6 @@ export class Game {
       this.menuOverlay.setRedstonePaused(true);
     }
     this.redstoneEngine.stepRedstoneTick();
-    this.copperSystem.tick(this.tickScheduler.getCurrentTick(), this.player.getPosition());
     this.hud.showToast(
       `单步推进 1 红石刻 (Tick #${this.tickScheduler.getCurrentTick()})`,
       'info',
@@ -2784,7 +2800,7 @@ export class Game {
     const event = this.weatherSystem.triggerLightningStrike(
       origin,
       this.chunkManager,
-      this.tickScheduler.getCurrentTick(),
+      this.worldTick,
     );
 
     if (event.hitRod) {
@@ -3078,6 +3094,7 @@ export class Game {
       gameMode: this.gameMode,
       renderDistance: this.renderDistance,
       worldTime: this.worldTime,
+      worldTick: this.worldTick,
       gameTick: this.tickScheduler.getCurrentTick(),
       hotbarIndex: this.inventory.selectedHotbarIndex,
       inventory: this.inventory.serialize(),
@@ -3180,9 +3197,7 @@ export class Game {
 
       this.seed = newSeed;
       this.worldCreatedAt = Date.now();
-      this.worldTime = INITIAL_WORLD_TIME;
-      this.tickScheduler.clear();
-      this.tickScheduler.setCurrentTick(0);
+      this.restoreClocks();
       this.inventory.applyStarterKit();
       this.syncArmorEquipment();
 

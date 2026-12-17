@@ -33,6 +33,7 @@ export interface DebugSnapshot {
   playerPitch: number;
   gameMode: GameMode;
   worldTick: number;
+  redstoneTick: number;
   worldTime?: number;
   cameraMode?: CameraMode;
   isFlying?: boolean;
@@ -538,8 +539,8 @@ export class DebugOverlay {
         <span class="wc-debug-val accent">${modeLabel}</span>
       </div>
       <div class="wc-debug-row">
-        <span class="wc-debug-key">世界刻 (Tick)</span>
-        <span class="wc-debug-val">${snapshot.worldTick}</span>
+        <span class="wc-debug-key">世界刻 / 红石刻</span>
+        <span class="wc-debug-val">${snapshot.worldTick} / ${snapshot.redstoneTick}</span>
       </div>
       ${survivalRows}
     `;

@@ -389,6 +389,9 @@ export interface WorldSaveMeta {
   gameMode: GameMode;
   renderDistance: number;
   worldTime: number;
+  /** Monotonic 20 TPS simulation time. Older worlds start at their saved redstone tick. */
+  worldTick?: number;
+  /** Redstone scheduler time, in the same domain as scheduledTicks[].targetTick. */
   gameTick: number;
   hotbarIndex: number;
   /** Preserved 36-slot inventory (0..8 hotbar + 9..35 backpack) for 100% save compatibility. */
