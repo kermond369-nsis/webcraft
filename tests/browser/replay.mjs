@@ -7,19 +7,22 @@ import { join, resolve } from 'node:path';
 import { preview } from 'vite';
 
 const rawArgs = process.argv.slice(2);
-const knownFlags = new Set(['--webgl', '--travel-only', '--walk']);
+const knownFlags = new Set(['--webgl', '--travel-only', '--walk', '--hardware']);
 const flags = new Set(rawArgs.filter(value => value.startsWith('--')));
 for (const flag of flags) assert.ok(knownFlags.has(flag), 'Unknown option ' + flag);
 const [baseline, repetitions = '2', seconds = '12', warmup = '3'] =
   rawArgs.filter(value => !value.startsWith('--'));
 assert.ok(baseline, 'Pass the directory of the R0 production build');
 const gpu = !flags.has('--webgl');
+const hardware = flags.has('--hardware');
+const viewport = hardware ? { width: 3840, height: 2160 } : { width: 800, height: 600 };
 const travelOnly = flags.has('--travel-only');
 const runWalk = flags.has('--walk');
 assert.ok(Number.isInteger(+repetitions) && +repetitions > 0, 'Expected a positive round count');
 assert.ok(Number.isFinite(+seconds) && +seconds > 0, 'Expected a positive sample duration');
 assert.ok(Number.isFinite(+warmup) && +warmup >= 0, 'Expected a non-negative warmup duration');
-const destination = process.env.WEBCRAFT_REPLAY_DIR || ('dist-ssr/' + (gpu ? 'gpu' : 'gl'));
+const destination = process.env.WEBCRAFT_REPLAY_DIR ||
+  ('dist-ssr/' + (hardware ? 'hardware-' : '') + (gpu ? 'gpu' : 'gl'));
 await mkdir(destination, { recursive: true });
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -37,14 +40,42 @@ async function verifyArtifact(page, directory) {
 
 assert.notEqual(resolve(baseline), resolve('dist'), 'Expected two production directories');
 
+const launchArgs = [];
+if (!gpu) launchArgs.push('--disable-features=WebGPU');
+if (!hardware && gpu) launchArgs.push('--enable-unsafe-webgpu');
+if (!hardware && !gpu) launchArgs.push('--enable-unsafe-swiftshader', '--use-angle=swiftshader');
 const browser = await chromium.launch({
   executablePath: process.env.WEBCRAFT_CHROME,
-  args: gpu ? ['--enable-unsafe-webgpu'] : [
-    '--disable-features=WebGPU', '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
-  ],
+  headless: !hardware,
+  args: launchArgs,
 });
 const browserVersion = browser.version();
 console.log('browser', browserVersion, 'destination', destination);
+
+async function graphicsInfo(page) {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { gpu: system } = await session.send('SystemInfo.getInfo');
+    const adapter = await page.evaluate(() => {
+      const renderer = window.__webcraft.getRenderer();
+      if (window.__webcraft.getBackendName() === 'WebGPU') {
+        const info = renderer.renderer.backend.device.adapterInfo;
+        if (!info) return null;
+        const { vendor, architecture, device, description, isFallbackAdapter } = info;
+        return { vendor, architecture, device, description, isFallbackAdapter };
+      }
+      const gl = renderer.domElement.getContext('webgl2');
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      return ext ? { renderer: gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) } : null;
+    });
+    return {
+      adapter, primary: system.devices[0], angle: system.auxAttributes?.glRenderer,
+      webgpu: system.featureStatus?.webgpu, webgl: system.featureStatus?.webgl,
+    };
+  } finally {
+    await session.detach();
+  }
+}
 
 function profile() {
   window.start = 0;
@@ -275,24 +306,39 @@ async function measure(version, round) {
   });
   let context;
   try {
-    context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
+    context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
     const errors = [];
     const page = await context.newPage();
     page.setDefaultTimeout(60000);
     page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
     await page.addInitScript(profile);
+    if (hardware && !gpu) {
+      // On desktop Chrome, WebGPU can stay available with --disable-features=WebGPU.
+      // Exercise Three's adapter-unavailable fallback while retaining native ANGLE.
+      await page.addInitScript(() => {
+        if (navigator.gpu) navigator.gpu.requestAdapter = async () => null;
+      });
+    }
     await page.goto(server.resolvedUrls.local[0]);
     await page.waitForFunction(() => window.__webcraft?.initialized);
     const spawn = await page.evaluate(() => Math.round(performance.now()));
     const artifact = await verifyArtifact(page, outDir);
+    const graphics = await graphicsInfo(page);
+    console.log('graphics', JSON.stringify(graphics));
+    if (hardware) {
+      assert.ok(graphics.adapter, 'Game adapter unavailable');
+      assert.doesNotMatch(JSON.stringify(graphics.adapter), /swiftshader|llvmpipe|basic render|warp|software/i);
+      if (gpu) assert.equal(graphics.adapter.isFallbackAdapter, false, 'Expected a hardware GPU');
+    }
     const info = await page.evaluate(configure);
     const workers = page.workers().length;
     console.log(version, round, spawn, browserVersion, workers, info, artifact);
     assert.equal(info.seed, 20250117);
     assert.equal(info.distance, 10);
     assert.equal(info.backend, gpu ? 'WebGPU' : 'WebGL2', 'Unexpected renderer fallback');
-    assert.deepEqual(info.canvas, [800, 600]);
-    assert.equal(info.dpr, 1);
+    assert.deepEqual(info.canvas, [viewport.width, viewport.height]);
+    // Desktop Chrome can report e.g. 1.0000000298 with display scaling.
+    assert.ok(Math.abs(info.dpr - 1) < 1e-6, 'Unexpected DPR ' + info.dpr);
     const scenes = ['spawn', 'tunnel', 'canopy', 'shore', 'circuit', 'travel'];
     if (runWalk) scenes.push('walk');
     for (const name of scenes) {
@@ -310,7 +356,7 @@ async function measure(version, round) {
       assert.ok(samples.intervals.length, 'Expected at least two rendered frames');
       const record = {
         version, round, name, seconds: +seconds, warmup: +warmup, spawn, browser: browserVersion,
-        workers, ...info, artifact, frames: samples.logic.length,
+        workers, ...info, artifact, graphics, frames: samples.logic.length,
         interval: distribution(samples.intervals), logic: distribution(samples.logic),
         draws: distribution(samples.draws), triangles: distribution(samples.triangles),
         peak: Math.max(...samples.pending), edit: distribution(samples.edits), walk: samples.walk, final,
