@@ -230,10 +230,12 @@ GitHub Actions 为推送、拉取请求及手动运行执行依赖安装、类�
 |---|---:|---:|
 | `dist/index.html` | 1.12 | 0.61 |
 | `dist/assets/index-*.css` | 46.59 | 9.58 |
-| `dist/assets/chunk.worker-*.js` | 199.49 | 构建日志未列出 |
-| `dist/assets/index-*.js` | 1,014.62 | 281.42 |
-| `dist/assets/three-vendor-*.js` | 816.63 | 221.42 |
+| `dist/assets/chunk.worker-*.js` | 199.93 | 构建日志未列出 |
+| `dist/assets/index-*.js` | 1,015.35 | 281.78 |
+| `dist/assets/three-vendor-*.js` | 816.64 | 221.43 |
 
 种子 `20250117`、视距 10、中心区块 (0, 0)，运行 `node webcraft-check.mjs --mesh`。349 个区块共输出 368.74 MiB 可传输缓冲区，R0 为 664.68 MiB。此处统计 Worker 构建输出，显存与浏览器堆另计。
 
-Windows Chrome 159、WebGPU、800×600、DPR 1、4 个 Worker 的短回放中，出生视角每帧绘制中位数由 1,282 降至 369。移动时渲染前主线程 P95 从 4.6 ms 增至 9.3 ms。采样使用固定时钟，每版 3 轮，每轮预热 2 秒、采样 8 秒。六场景对照、待优化项及复现步骤见 [整改交接文档](WebCraft-整改交接.md)。
+Windows 实机 AMD Radeon RX 9070 XT、Chrome 159、WebGPU、3840×2160、4 个 Worker。单轮短测中，R0 到 R9 的快速跨区块帧间隔 P95 为 31.2 → 11.4 ms，正常按 W 行走为 16.9 → 8.8 ms。游戏设备报告 AMD RDNA 4，硬件回退标志为 false。Node 完整区块构建三轮 P95 中位数为 49.617 → 39.307 ms。
+
+准备 R0 构建后运行 `node tests/browser/replay.mjs node_modules/.webcraft-baseline/dist 1 8 2 --hardware --travel-only --walk`。硬件 WebGL2、持续运行、辅助软件渲染与基线准备见 [整改交接文档](WebCraft-整改交接.md)。
