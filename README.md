@@ -2,8 +2,6 @@
 
 **WebCraft** 是一款在浏览器中原生运行的 3D 体素沙盒游戏，以 Minecraft 1.17 洞穴与山崖（Caves & Cliffs）完整生态及真·红石工程为灵感，采用 **TypeScript + Vite + Three.js `WebGPURenderer` / TSL + Dedicated Web Workers + IndexedDB** 从零构建，**100% 原创程序化纹理、3D 几何体与 Web Audio 合成音效，零外部美术/音频资源依赖**。
 
-方案 B 的提交记录、待改事项和回退步骤见 [WebCraft 整改交接](WebCraft-整改交接.md)。
-
 游戏主要包含以下玩法和技术模块。
 
 - **Phase 1 体素核心引擎**：`16×128×16`（`Y = -64..63`）洞穴世界、深板岩地层、双通道天空/方块光照、3-Pass Greedy Meshing、第一人称物理与 IndexedDB 原生 Gzip 持久化。
@@ -145,7 +143,7 @@ webcraft/
 
 ## 4. 方块、物品与玩法
 
-在项目根目录运行 `node scripts/catalog-report.mjs` 可按注册表分类复算。当前 369 个定义中，229 个世界方块含空气及隐藏状态，140 个为纯物品。220 个方块可放置，创造图鉴展示 360 项，其余 9 项隐藏。下文列出部分玩法示例。
+以下数字按注册表分类统计。当前 369 个定义中，229 个世界方块含空气及隐藏状态，140 个为纯物品。220 个方块可放置，创造图鉴展示 360 项，其余 9 项隐藏。下文列出部分玩法示例。
 
 ### 4.1 基础建筑与自然地貌（建筑 64 项，自然 42 项）
 
@@ -234,8 +232,8 @@ GitHub Actions 为推送、拉取请求及手动运行执行依赖安装、类�
 | `dist/assets/index-*.js` | 1,015.35 | 281.78 |
 | `dist/assets/three-vendor-*.js` | 816.64 | 221.43 |
 
-种子 `20250117`、视距 10、中心区块 (0, 0)，运行 `node webcraft-check.mjs --mesh`。349 个区块共输出 368.74 MiB 可传输缓冲区，R0 为 664.68 MiB。此处统计 Worker 构建输出，显存与浏览器堆另计。
+种子 `20250117`、视距 10、中心区块 (0, 0) 下，349 个区块共输出 368.74 MiB 可传输缓冲区，R0 为 664.68 MiB。此处统计 Worker 构建输出，显存与浏览器堆另计。
 
 Windows 实机 AMD Radeon RX 9070 XT、Chrome 159、WebGPU、3840×2160、4 个 Worker。单轮短测中，R0 到 R9 的快速跨区块帧间隔 P95 为 31.2 → 11.4 ms，正常按 W 行走为 16.9 → 8.8 ms。游戏设备报告 AMD RDNA 4，硬件回退标志为 false。Node 完整区块构建三轮 P95 中位数为 49.617 → 39.307 ms。
 
-准备 R0 构建后运行 `node tests/browser/replay.mjs node_modules/.webcraft-baseline/dist 1 8 2 --hardware --travel-only --walk`。硬件 WebGL2、持续运行、辅助软件渲染与基线准备见 [整改交接文档](WebCraft-整改交接.md)。
+将 R0 构建放到 `node_modules/.webcraft-baseline/dist` 后运行 `node tests/browser/replay.mjs node_modules/.webcraft-baseline/dist 1 8 2 --hardware --travel-only --walk`。

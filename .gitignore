@@ -15,3 +15,13 @@ pnpm-debug.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Local handoff notes, agent rules and diagnostics stay on disk only
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+WebCraft-*.md
+webcraft-check.mjs
+webcraft-r0.patch
+unpack.cjs
+scripts/
