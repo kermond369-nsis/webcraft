@@ -146,6 +146,7 @@ async function input(page, mobile) {
     assert.deepEqual(isolated, [7, !initial]);
     return;
   }
+  await page.evaluate(() => inv.setSlot(8, 105, 1));
   await page.keyboard.press('9');
   await page.waitForFunction(() => inv.selectedHotbarIndex === 8);
   await page.mouse.down({ button: 'right' });

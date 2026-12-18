@@ -27,7 +27,7 @@ function setupAimedAtWall(blockId, meta = 0, overrides = {}) {
   fillGround(world, BlockId, 55, -2, 2, -4, 2);
   world.setBlock(0, 57, -3, blockId, meta);
   const player = new PlayerController({ position: [0.5, 56, 0.5], yaw: 0, pitch: 0 });
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   const input = createTestInput();
   return { world, player, inventory, input };
 }
@@ -41,7 +41,7 @@ test('survival mining a block calls onBlockDrops once and spawns no duplicate dr
     for (const drop of drops) manager.spawnBlockDrop(drop.blockId, drop.count, [x, y, z], () => 0.5);
   };
   const player = new PlayerController({ position: [0.5, 64, 0.5], yaw: 0, pitch: 0 });
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   const input = createTestInput();
 
   input.leftDown = true;
@@ -195,7 +195,7 @@ test('slab inner-face merge upgrades the slab in place and consumes one slab', (
     yaw: 0,
     pitch: Math.atan2(-0.62, 3.0),
   });
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.OAK_SLAB, 5);
   inventory.selectHotbar(0);
   const input = createTestInput();
@@ -256,7 +256,7 @@ test('using food in the air forwards onUseItem without consuming inside PlayerCo
   const world = createTestWorld(BlockId);
   fillGround(world, BlockId, 63, -2, 2, -2, 2);
   const player = new PlayerController({ position: [0.5, 64, 0.5], yaw: 0, pitch: Math.PI / 2 });
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.BREAD, 5);
   inventory.selectHotbar(0);
   const input = createTestInput();

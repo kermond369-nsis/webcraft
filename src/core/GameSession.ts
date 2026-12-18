@@ -58,7 +58,7 @@ export abstract class GameSession {
   readonly input = new InputManager();
   readonly tickScheduler = new TickScheduler(0);
   readonly saveManager = new SaveManager();
-  readonly inventory = new Inventory(true);
+  readonly inventory = new Inventory();
   readonly sound = new SoundEngine();
 
   renderer!: Renderer;

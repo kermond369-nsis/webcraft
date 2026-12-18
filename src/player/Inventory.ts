@@ -19,37 +19,11 @@ export interface ArmorStats {
 }
 
 /**
- * Starter kit granted for fresh worlds:
- * - Slots 0..5: torches, glow lanterns, building materials for immediate cave exploration
- * - Slots 6..8: Copper Pickaxe, Copper Axe, Spyglass
- * - Slots 9..16 (backpack): Honeycomb ×16, Glow Berries ×8, Flint & Steel ×1,
- *   Snow Boots ×1, Beeswax Candles ×4, Bread ×8, Golden Apple ×1, Crafting Table ×1
- */
-export const STARTER_KIT: ReadonlyArray<{ blockId: BlockId; count: number }> = [
-  { blockId: BlockId.TORCH, count: 32 },
-  { blockId: BlockId.GLOW_LANTERN, count: 8 },
-  { blockId: BlockId.COBBLESTONE, count: 64 },
-  { blockId: BlockId.OAK_PLANKS, count: 64 },
-  { blockId: BlockId.GLASS, count: 32 },
-  { blockId: BlockId.BRICKS, count: 32 },
-  { blockId: BlockId.COPPER_PICKAXE, count: 1 },
-  { blockId: BlockId.COPPER_AXE, count: 1 },
-  { blockId: BlockId.SPYGLASS, count: 1 },
-  { blockId: BlockId.HONEYCOMB, count: 16 },
-  { blockId: BlockId.GLOW_BERRIES, count: 8 },
-  { blockId: BlockId.FLINT_AND_STEEL, count: 1 },
-  { blockId: BlockId.LEATHER_BOOTS, count: 1 },
-  { blockId: BlockId.CANDLE, count: 4 },
-  { blockId: BlockId.BREAD, count: 8 },
-  { blockId: BlockId.GOLDEN_APPLE, count: 1 },
-  { blockId: BlockId.CRAFTING_TABLE, count: 1 },
-];
-
-/**
  * 36-slot player inventory + 4 dedicated armor equipment slots:
  * - Slots 0..8: Hotbar
  * - Slots 9..35: Main Backpack
  * - Armor 0..3: Helmet, Chestplate, Leggings, Boots
+ * New worlds start empty, as in vanilla Java Edition.
  * Per-item stack limits respected via `getMaxStackSize(blockId)`.
  */
 export class Inventory {
@@ -58,7 +32,7 @@ export class Inventory {
   private selectedIndex = 0;
   private readonly listeners = new Set<InventoryChangeListener>();
 
-  constructor(useStarterKit = true) {
+  constructor() {
     this.slots = Array.from({ length: INVENTORY_SIZE }, () => ({
       blockId: BlockId.AIR,
       count: 0,
@@ -67,9 +41,6 @@ export class Inventory {
       blockId: BlockId.AIR,
       count: 0,
     }));
-    if (useStarterKit) {
-      this.applyStarterKit();
-    }
   }
 
   public get selectedHotbarIndex(): number {
@@ -101,25 +72,6 @@ export class Inventory {
     for (let i = 0; i < ARMOR_SIZE; i++) {
       this.armorSlots[i].blockId = BlockId.AIR;
       this.armorSlots[i].count = 0;
-    }
-    this.selectedIndex = 0;
-    this.emitChange();
-  }
-
-  public applyStarterKit(): void {
-    for (let i = 0; i < INVENTORY_SIZE; i++) {
-      this.slots[i].blockId = BlockId.AIR;
-      this.slots[i].count = 0;
-    }
-    for (let i = 0; i < ARMOR_SIZE; i++) {
-      this.armorSlots[i].blockId = BlockId.AIR;
-      this.armorSlots[i].count = 0;
-    }
-    for (let i = 0; i < STARTER_KIT.length && i < INVENTORY_SIZE; i++) {
-      const entry = STARTER_KIT[i];
-      const maxStack = getMaxStackSize(entry.blockId);
-      this.slots[i].blockId = entry.blockId;
-      this.slots[i].count = Math.min(maxStack, entry.count);
     }
     this.selectedIndex = 0;
     this.emitChange();

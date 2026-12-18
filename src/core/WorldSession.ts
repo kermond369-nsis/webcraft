@@ -85,7 +85,7 @@ export async function loadSession(game: Game) {
     game.worldCreatedAt = Date.now();
     game.gameMode = 'survival';
     game.renderDistance = DEFAULT_RENDER_DISTANCE;
-    game.inventory.applyStarterKit();
+    game.inventory.clear();
     initialPos = getSpawnPoint(game.seed);
   }
 
@@ -235,7 +235,7 @@ export async function resetToNewWorld(game: Game, newSeed: number): Promise<void
     game.seed = newSeed;
     game.worldCreatedAt = Date.now();
     game.restoreClocks();
-    game.inventory.applyStarterKit();
+    game.inventory.clear();
     syncArmorEquipment(game);
 
     const spawn = getSpawnPoint(game.seed);

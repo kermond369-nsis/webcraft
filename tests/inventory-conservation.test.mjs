@@ -57,14 +57,25 @@ test('inventory layout constants preserve 36 slots and 4 armor slots', () => {
   assert.equal(BACKPACK_SIZE, 27);
   assert.equal(INVENTORY_SIZE, 36);
   assert.equal(ARMOR_SIZE, 4);
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   assert.equal(inventory.size, 36);
   assert.equal(inventory.getSlots().length, 36);
   assert.equal(inventory.getArmorSlots().length, 4);
 });
 
+test('a new world starts with an empty inventory and clear empties a used one', () => {
+  const inventory = new Inventory();
+  assert.equal(inventoryTotals(inventory).size, 0);
+  inventory.setSlot(0, BlockId.TORCH, 16);
+  inventory.setSlot(20, BlockId.BREAD, 4);
+  inventory.selectHotbar(3);
+  inventory.clear();
+  assert.equal(inventoryTotals(inventory).size, 0);
+  assert.equal(inventory.selectedHotbarIndex, 0);
+});
+
 test('full inventory rejects addItem without clobbering existing stacks', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   fillFullInventory(inventory, BlockId.COBBLESTONE);
   const before = snapshotInventory(inventory);
   const beforeTotals = inventoryTotals(inventory);
@@ -78,7 +89,7 @@ test('full inventory rejects addItem without clobbering existing stacks', () => 
 });
 
 test('partial addItem reports exactly what fit; canAccept mirrors remaining capacity', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   fillFullInventory(inventory, BlockId.DIRT);
   inventory.setSlot(17, BlockId.COBBLESTONE, 60);
   const before = inventoryTotals(inventory);
@@ -103,7 +114,7 @@ test('partial addItem reports exactly what fit; canAccept mirrors remaining capa
 });
 
 test('slot moves, merges, swaps, quick moves and consuming preserve item counts', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.COBBLESTONE, 50);
   inventory.setSlot(1, BlockId.COBBLESTONE, 20);
   inventory.setSlot(9, BlockId.COBBLESTONE, 60);
@@ -153,7 +164,7 @@ test('slot moves, merges, swaps, quick moves and consuming preserve item counts'
 });
 
 test('quickMoveSlot does not delete items when the destination is full', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.DIRT, 10);
   for (let i = HOTBAR_SIZE; i < INVENTORY_SIZE; i++) {
     inventory.setSlot(i, BlockId.COBBLESTONE, 64);
@@ -164,7 +175,7 @@ test('quickMoveSlot does not delete items when the destination is full', () => {
 });
 
 test('armor equip, swap, unequip and full-bag unequip preserve totals', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.IRON_CHESTPLATE, 1);
   inventory.setSlot(1, BlockId.DIAMOND_CHESTPLATE, 1);
   let before = inventoryTotals(inventory);
@@ -186,7 +197,7 @@ test('armor equip, swap, unequip and full-bag unequip preserve totals', () => {
 });
 
 test('drainAllSlotsAndArmor returns every item exactly once and clears inventory', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.COBBLESTONE, 64);
   inventory.setSlot(8, BlockId.IRON_PICKAXE, 1);
   inventory.setSlot(17, BlockId.OAK_PLANKS, 63);
@@ -204,7 +215,7 @@ test('drainAllSlotsAndArmor returns every item exactly once and clears inventory
 });
 
 test('block drops at zero pickup delay are picked up without loss', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   const manager = new ItemEntityManager(null, undefined, { buildMeshes: false });
   const world = createTestWorld(BlockId);
   manager.spawnItem(BlockId.COBBLESTONE, 10, [0.5, 64.5, 0.5], [0, 0, 0], 0);
@@ -223,7 +234,7 @@ test('block drops at zero pickup delay are picked up without loss', () => {
 });
 
 test('pickup into a nearly full inventory adds only what fits and leaves the rest on the ground', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   for (let i = 0; i < INVENTORY_SIZE; i++) {
     inventory.setSlot(i, BlockId.DIRT, 64);
   }
@@ -271,7 +282,7 @@ test('pickup into a nearly full inventory adds only what fits and leaves the res
 });
 
 test('death scatter drains into ground entities and can be fully recovered after respawn', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.COBBLESTONE, 64);
   inventory.setSlot(1, BlockId.OAK_LOG, 23);
   inventory.setSlot(7, BlockId.IRON_PICKAXE, 1);
@@ -322,7 +333,7 @@ test('death scatter drains into ground entities and can be fully recovered after
 });
 
 test('crafting into a full inventory never consumes ingredients when the output cannot fit', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   fillFullInventory(inventory, BlockId.COBBLESTONE);
   inventory.setSlot(35, BlockId.OAK_LOG, 2);
   const before = snapshotInventory(inventory);
@@ -343,7 +354,7 @@ test('crafting into a full inventory never consumes ingredients when the output 
 });
 
 test('max-stack-1 tool crafting requires and reserves real empty slots', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   fillFullInventory(inventory, BlockId.COBBLESTONE);
   inventory.setSlot(34, BlockId.IRON_INGOT, 4);
   inventory.setSlot(35, BlockId.STICK, 3);
@@ -368,7 +379,7 @@ test('max-stack-1 tool crafting requires and reserves real empty slots', () => {
 });
 
 test('batch crafting respects maxCraftable and conserves all inputs and outputs', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.addItem(BlockId.OAK_LOG, 10);
   assert.equal(maxCraftable(inventory.getSlots(), getRecipeById('craft_oak_planks')), 10);
   assert.equal(canCraft(inventory.getSlots(), getRecipeById('craft_oak_planks')), true);
@@ -384,7 +395,7 @@ test('batch crafting respects maxCraftable and conserves all inputs and outputs'
 });
 
 test('large batch is rejected atomically when the batch cannot fit, then succeeds once space exists', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   fillFullInventory(inventory, BlockId.COBBLESTONE);
   inventory.setSlot(0, BlockId.OAK_LOG, 64);
   const before = snapshotInventory(inventory);
@@ -406,7 +417,7 @@ test('large batch is rejected atomically when the batch cannot fit, then succeed
 });
 
 test('large batch selects the maximum fitting count when feasibility is non-monotone', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   for (let i = 0; i < INVENTORY_SIZE; i++) {
     inventory.setSlot(i, BlockId.COBBLESTONE, 64);
   }
@@ -431,7 +442,7 @@ test('large batch selects the maximum fitting count when feasibility is non-mono
 });
 
 test('mixed-variant ingredients deduct the right concrete items across hotbar and backpack', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.setSlot(0, BlockId.OAK_PLANKS, 3);
   inventory.setSlot(10, BlockId.BIRCH_PLANKS, 7);
   inventory.setSlot(20, BlockId.SPRUCE_PLANKS, 5);
@@ -456,7 +467,7 @@ test('mixed-variant ingredients deduct the right concrete items across hotbar an
 });
 
 test('repeated crafting clicks conserve items and stop cleanly when ingredients run out', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.addItem(BlockId.OAK_LOG, 3);
   const beforeTotals = inventoryTotals(inventory);
   let crafted = 0;
@@ -483,7 +494,7 @@ test('repeated crafting clicks conserve items and stop cleanly when ingredients 
 });
 
 test('crafting with max-stack-1 outputs is limited by free slots and never eats leftover materials', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   for (let i = 4; i < INVENTORY_SIZE; i++) inventory.setSlot(i, BlockId.COBBLESTONE, 64);
   inventory.setSlot(0, BlockId.IRON_INGOT, 30);
   inventory.setSlot(1, BlockId.STICK, 20);
@@ -511,7 +522,7 @@ test('every non-smelting recipe crafts deterministically with exact conservation
   let tested = 0;
   for (const recipe of CRAFTING_RECIPES) {
     if (recipe.isSmeltingOnly) continue;
-    const inventory = new Inventory(false);
+    const inventory = new Inventory();
     const requiredByPrimary = new Map();
     for (const ingredient of recipe.ingredients) {
       const accepted = getAcceptedBlockIds(ingredient);
@@ -544,7 +555,7 @@ test('every non-smelting recipe crafts deterministically with exact conservation
 });
 
 test('crafting rejects invalid requests without touching the inventory', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.addItem(BlockId.OAK_LOG, 2);
   const before = snapshotInventory(inventory);
   assert.equal(craftRecipe(inventory, 'no_such_recipe', 1), 0);
@@ -604,7 +615,7 @@ test('crafting works through an inventory adapter without consumeIngredients', (
 });
 
 test('consumeIngredients helper is atomic when stock is insufficient', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   inventory.addItem(BlockId.COAL, 1);
   inventory.addItem(BlockId.STICK, 1);
   const before = snapshotInventory(inventory);
@@ -619,7 +630,7 @@ test('consumeIngredients helper is atomic when stock is insufficient', () => {
 });
 
 test('conservation ledger: spawned + produced - consumed - destroyed = inventory + armor + ground', () => {
-  const inventory = new Inventory(false);
+  const inventory = new Inventory();
   const manager = new ItemEntityManager(null, undefined, { buildMeshes: false });
   const world = createTestWorld(BlockId);
   const spawned = new Map();
