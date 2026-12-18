@@ -17,7 +17,7 @@ WebCraft 是一款直接在浏览器里运行的体素沙盒游戏，玩法以 M
 
 ## 快速开始
 
-需要 Node.js 22 或更新版本。游戏必须通过 HTTP 打开，直接双击 `index.html` 是运行不了的。
+需要 Node.js 22 或更新版本，开发和 CI 使用 Node.js 26 LTS。游戏必须通过 HTTP 打开，直接双击 `index.html` 是运行不了的。
 
 ```powershell
 npm ci
