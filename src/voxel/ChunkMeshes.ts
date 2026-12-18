@@ -21,6 +21,14 @@ interface Batch {
   mesh: THREE.Mesh;
   data: MeshBufferData;
   sections: Section[];
+  /** Index slots of rebuilt sections that now draw as degenerate triangles. */
+  holes: number;
+}
+
+/** One merge input: a section range of a source buffer and its Y offset into column space. */
+interface Part extends Section {
+  data: MeshBufferData;
+  lift: number;
 }
 
 interface Column {
@@ -57,19 +65,17 @@ function geometry(data: MeshBufferData): THREE.BufferGeometry {
 }
 
 /** Merge only like materials. Each range retains exact world bounds for conservative culling. */
-function merge(parts: Array<[number, THREE.Mesh]>): { data: MeshBufferData; sections: Section[] } {
+function merge(parts: Part[]): { data: MeshBufferData; sections: Section[] } {
   let vertices = 0;
   let indices = 0;
   const sections: Section[] = [];
-  for (const [sy, mesh] of parts) {
-    const count = mesh.geometry.index!.count;
-    const size = mesh.geometry.attributes.position.count;
+  for (const part of parts) {
     sections.push({
-      sy, start: indices, count, vertex: vertices, vertices: size,
-      bounds: mesh.geometry.boundingBox!.clone().translate(mesh.position),
+      sy: part.sy, start: indices, count: part.count, vertex: vertices, vertices: part.vertices,
+      bounds: part.bounds,
     });
-    vertices += size;
-    indices += count;
+    vertices += part.vertices;
+    indices += part.count;
   }
   const data: MeshBufferData = {
     positions: new Float32Array(vertices * 3),
@@ -80,37 +86,42 @@ function merge(parts: Array<[number, THREE.Mesh]>): { data: MeshBufferData; sect
     indices: vertices <= 65535 ? new Uint16Array(indices) : new Uint32Array(indices),
   };
   for (let i = 0; i < parts.length; i++) {
-    const { sy, start, vertex, count, vertices: size } = sections[i];
-    const geo = parts[i][1].geometry;
-    const attr = geo.attributes;
-    data.positions.set(attr.position.array, vertex * 3);
-    for (let j = vertex * 3 + 1; j < (vertex + size) * 3; j += 3) {
-      data.positions[j] += sy * SUBCHUNK_SIZE;
+    const part = parts[i];
+    const src = part.data;
+    const { start, vertex } = sections[i];
+    const from = part.vertex;
+    const to = from + part.vertices;
+    data.positions.set(src.positions.subarray(from * 3, to * 3), vertex * 3);
+    if (part.lift) {
+      for (let j = vertex * 3 + 1; j < (vertex + part.vertices) * 3; j += 3) data.positions[j] += part.lift;
     }
-    data.normals.set(attr.normal.array, vertex * 4);
-    data.uvs.set(attr.uv.array, vertex * 2);
-    data.surface.set(attr.aSurface.array, vertex * 4);
-    data.colors.set(attr.aColor.array, vertex * 4);
-    const original = geo.index!.array;
-    for (let j = 0; j < count; j++) data.indices[start + j] = original[j] + vertex;
+    data.normals.set(src.normals.subarray(from * 4, to * 4), vertex * 4);
+    data.uvs.set(src.uvs.subarray(from * 2, to * 2), vertex * 2);
+    data.surface.set(src.surface.subarray(from * 4, to * 4), vertex * 4);
+    data.colors.set(src.colors.subarray(from * 4, to * 4), vertex * 4);
+    const offset = vertex - from;
+    for (let j = 0; j < part.count; j++) data.indices[start + j] = src.indices[part.start + j] + offset;
   }
   return { data, sections };
 }
 
-/** Reopen a static column for editing. Never keep a second copy of all its source buffers. */
-function slice(data: MeshBufferData, part: Section): MeshBufferData {
-  const { sy, vertex, vertices, start, count } = part;
-  const end = vertex + vertices;
-  const positions = data.positions.slice(vertex * 3, end * 3);
-  for (let i = 1; i < positions.length; i += 3) positions[i] -= sy * SUBCHUNK_SIZE;
-  const indices = vertices <= 65535 ? new Uint16Array(count) : new Uint32Array(count);
-  for (let i = 0; i < count; i++) indices[i] = data.indices[start + i] - vertex;
+/** A standalone section mesh as a merge input. Its attribute arrays are the worker buffers. */
+function meshPart(sy: number, mesh: THREE.Mesh): Part {
+  const geo = mesh.geometry;
+  const attr = geo.attributes;
+  const index = geo.index!;
   return {
-    positions, indices,
-    normals: data.normals.slice(vertex * 4, end * 4),
-    uvs: data.uvs.slice(vertex * 2, end * 2),
-    surface: data.surface.slice(vertex * 4, end * 4),
-    colors: data.colors.slice(vertex * 4, end * 4),
+    sy, start: 0, count: index.count, vertex: 0, vertices: attr.position.count,
+    bounds: geo.boundingBox!.clone().translate(mesh.position),
+    lift: sy * SUBCHUNK_SIZE,
+    data: {
+      positions: attr.position.array as Float32Array,
+      normals: attr.normal.array as Int8Array,
+      uvs: attr.uv.array as Float32Array,
+      surface: attr.aSurface.array as Uint8Array,
+      colors: attr.aColor.array as Uint8Array,
+      indices: index.array as Uint16Array | Uint32Array,
+    },
   };
 }
 
@@ -139,8 +150,37 @@ export class ChunkMeshes {
     this.centerX = cx;
     this.centerZ = cz;
     for (const column of this.columns.values()) {
-      if (!column.batches.length && this.far(column)) this.pending.add(column);
+      if (this.far(column) && solids.some(pass => this.mergeable(column, pass))) this.pending.add(column);
     }
+  }
+
+  private batchFor(column: Column, pass: Pass): Batch | undefined {
+    for (const batch of column.batches) if (batch.pass === pass) return batch;
+    return undefined;
+  }
+
+  /** A pass merges when it has loose sections to absorb or a batch with retired ranges to repack. */
+  private mergeable(column: Column, pass: Pass): boolean {
+    const batch = this.batchFor(column, pass);
+    if (batch?.holes) return true;
+    let loose = 0;
+    for (const slot of column.slots.values()) {
+      if (slot[pass] && ++loose >= (batch ? 1 : 2)) return true;
+    }
+    return false;
+  }
+
+  /** Retire one section of a static batch in place. Only its index range is uploaded again. */
+  private retire(batch: Batch, sy: number): void {
+    const i = batch.sections.findIndex(section => section.sy === sy);
+    if (i < 0) return;
+    const [{ start, count, vertex }] = batch.sections.splice(i, 1);
+    const index = batch.mesh.geometry.index!;
+    (index.array as Uint16Array | Uint32Array).fill(vertex, start, start + count);
+    index.addUpdateRange(start, count);
+    index.needsUpdate = true;
+    batch.holes += count;
+    this.rangesDirty = true;
   }
 
   private add(column: Column, sy: number, data: MeshBufferData, pass: Pass): THREE.Mesh {
@@ -169,16 +209,15 @@ export class ChunkMeshes {
       column = { cx, cz, slots: new Map(), batches: [] };
       this.columns.set(key, column);
     }
-    // Reopen once per edit burst. Subsequent local changes touch only their own section.
-    for (const batch of column.batches) {
-      for (const section of batch.sections) {
-        if (section.sy === sy) continue;
-        const slot = column.slots.get(section.sy)!;
-        slot[batch.pass] = this.add(column, section.sy, slice(batch.data, section), batch.pass);
-      }
+    // The other sections stay batched. Splitting the whole column made one seam repair
+    // rebuild and upload every section, then merge them all again.
+    for (let i = column.batches.length - 1; i >= 0; i--) {
+      const batch = column.batches[i];
+      this.retire(batch, sy);
+      if (batch.sections.length) continue;
       this.remove(batch.mesh);
+      column.batches.splice(i, 1);
     }
-    column.batches.length = 0;
     const old = column.slots.get(sy);
     if (old) {
       for (const mesh of Object.values(old)) this.remove(mesh);
@@ -204,17 +243,27 @@ export class ChunkMeshes {
       // The last queued section re-enqueues this column. Avoid merging between edits.
       if (queued?.size && this.hasQueuedSection(column, queued)) continue;
       for (const pass of solids) {
-        const parts: Array<[number, THREE.Mesh]> = [];
+        if (!this.mergeable(column, pass)) continue;
+        const batch = this.batchFor(column, pass);
+        const loose: Array<[number, THREE.Mesh]> = [];
         for (const [sy, slot] of column.slots) {
-          if (slot[pass]) parts.push([sy, slot[pass]]);
+          const mesh = slot[pass];
+          if (mesh) loose.push([sy, mesh]);
         }
-        if (parts.length < 2) continue;
-        parts.sort((a, b) => a[0] - b[0]);
+        const parts = loose.map(([sy, mesh]) => meshPart(sy, mesh));
+        if (batch) {
+          for (const section of batch.sections) parts.push({ ...section, data: batch.data, lift: 0 });
+        }
+        parts.sort((a, b) => a.sy - b.sy);
         const { data, sections } = merge(parts);
         const mesh = this.add(column, 0, data, pass);
         this.rangesDirty = true;
-        column.batches.push({ mesh, data, sections, pass });
-        for (const [sy, part] of parts) {
+        if (batch) {
+          this.remove(batch.mesh);
+          column.batches.splice(column.batches.indexOf(batch), 1);
+        }
+        column.batches.push({ mesh, data, sections, pass, holes: 0 });
+        for (const [sy, part] of loose) {
           this.remove(part);
           delete column.slots.get(sy)![pass];
         }

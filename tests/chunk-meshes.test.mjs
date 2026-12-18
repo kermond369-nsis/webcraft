@@ -19,7 +19,7 @@ function cube(sy, visible = true) {
   return { cx: 4, cz: -2, sy, opaque: data, custom: data, translucent: data };
 }
 
-test('distant solids batch per material, keep transparent ordering and split on a local edit', (t) => {
+test('distant solids batch per material, keep transparent ordering and retire one range on a local edit', (t) => {
   const group = new Group();
   const opaque = new MeshBasicMaterial();
   const custom = new MeshBasicMaterial();
@@ -69,18 +69,38 @@ test('distant solids batch per material, keep transparent ordering and split on 
   meshes.prepareFrame(camera);
   assert.equal(merged.visible, false);
   meshes.move(4, -2);
+  const n = cube(0).opaque.indices.length;
+  const vertices = cube(0).opaque.positions.length / 3;
+  const index = merged.geometry.index;
+  const version = index.version;
+  let before = meshes.uploads;
   meshes.apply(cube(0, false));
-  assert.equal(group.children.length, 6);
+  assert.equal(meshes.uploads, before);
+  assert.equal(group.children.length, 4);
   assert.equal(meshes.activeSections, 2);
-  const unchanged = group.children.find(m => m.material === opaque && m.position.y === 32);
-  assert.deepEqual(unchanged.geometry.index.array, cube(6).opaque.indices);
-  assert.deepEqual(unchanged.geometry.attributes.position.array, cube(6).opaque.positions);
-  assert.equal(unchanged.geometry.attributes.aColor.normalized, true);
-  const before = meshes.uploads;
+  assert.ok(index.version > version);
+  assert.deepEqual(index.updateRanges, [{ start: 0, count: n }]);
+  assert.ok(index.array.subarray(0, n).every(i => i === 0));
+  assert.deepEqual([...index.array.subarray(n, 2 * n)], [...cube(4).opaque.indices].map(i => i + vertices));
+  before = meshes.uploads;
   meshes.apply(cube(4));
   assert.equal(meshes.uploads - before, 3);
+  assert.equal(group.children.length, 6);
+  assert.ok(group.children.includes(merged));
   meshes.move(0, 0);
   meshes.compactUntil(Infinity);
+  assert.equal(group.children.length, 4);
+  assert.equal(meshes.activeSections, 2);
+  const repacked = group.children.find(m => m.material === opaque);
+  assert.notEqual(repacked, merged);
+  assert.equal(repacked.geometry.index.count, 2 * n);
+  const unchanged = cube(6).opaque;
+  assert.deepEqual([...repacked.geometry.index.array.subarray(n)], [...unchanged.indices].map(i => i + vertices));
+  assert.deepEqual(
+    [...repacked.geometry.attributes.position.array.subarray(vertices * 3)],
+    [...unchanged.positions].map((v, i) => (i % 3 === 1 ? v + 96 : v)),
+  );
+  assert.equal(repacked.geometry.attributes.aColor.normalized, true);
   meshes.prepareFrame(camera);
   assert.ok(group.children.filter(m => m.material !== translucent).every(m => !m.visible));
   meshes.disposeColumn('4,-2');
