@@ -85,7 +85,8 @@ webcraft/
 │   │   ├── PlayerMining.ts / PlayerItemUse.ts
 │   │   └── Inventory.ts              # 36 格背包（9 快捷栏 + 27 背包）、初始洞穴探索套装与配方扣料
 │   ├── storage/
-│   │   └── SaveManager.ts            # IndexedDB (`webcraft_db` v1) + 原生 CompressionStream('gzip')
+│   │   ├── SaveManager.ts            # IndexedDB (`webcraft_db` v1) + 原生 CompressionStream('gzip')
+│   │   └── WorldLock.ts              # 单页面写入锁（Web Locks，无安全上下文时用 BroadcastChannel）
 │   └── ui/
 │       ├── HUD.ts / hud/             # 状态栏、快捷栏、背包、合成、图鉴、容器及死亡面板
 │       ├── MobileControls.ts         # 移动端虚拟 360° 摇杆、右半屏触控视角与动作按键层（auto / on / off）
@@ -99,6 +100,7 @@ webcraft/
 - **区块**　每个区块含 8 个 16³ 子区块。Worker 计算地形、光照和三路网格，按需选择 16 位或 32 位索引。主线程按预算挂载远景，玩家就近编辑先更新受影响的子区块。远处同列的不透明与特殊形状网格按材质合批，透明网格保留独立排序。
 - **时间**　正常运行时每 50 ms 推进一次 `worldTick`。水流、熔岩、铜和天气使用世界刻。红石调度器的 `gameTick` 支持变速、暂停和单步，事件按 `targetTick → priority → seqId` 排序。`worldTime` 表示可随睡眠或跨日复位的昼夜相位。
 - **存档**　`SaveManager` 串行提交写入和删除，单次世界快照在同一 IndexedDB 事务内写入元数据与本批区块。区块沿用 WCK v1，支持 raw 和 gzip。自动保存周期为 30 秒，手动保存可在暂停菜单操作。
+- **单页面写入**　同一来源同一时间只有一个页面能打开世界。其他页面显示不可操作的存档冲突界面，不启动游戏、不读写存档。原页面关闭后，点击“重新载入”即可接管。
 - **打包**　Vite 将 Three.js 分离为 `three-vendor`，另行构建模块化区块 Worker。产物见第 6 节。
 
 ---

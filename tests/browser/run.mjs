@@ -20,20 +20,50 @@ const browser = await chromium.launch({
 });
 console.log(browser.version(), url);
 
-async function open(context) {
-  const page = await context.newPage();
-  page.setDefaultTimeout(60000);
-  page.on('pageerror', error => { console.error(error); errors.push(error.message); });
-  page.on('console', msg => {
-    if (msg.text().includes('Pointer lock rejected')) console.log(msg.text().split('\n')[0]);
-    if (msg.type() === 'error' && !msg.text().includes('favicon.ico')) {
-      errors.push(msg.text());
-      console.error(msg.text().slice(0, 300));
-    }
+function attach(context) {
+  return context.newPage().then(page => {
+    page.setDefaultTimeout(60000);
+    page.on('pageerror', error => { console.error(error); errors.push(error.message); });
+    page.on('console', msg => {
+      if (msg.text().includes('Pointer lock rejected')) console.log(msg.text().split('\n')[0]);
+      if (msg.type() === 'error' && !msg.text().includes('favicon.ico')) {
+        errors.push(msg.text());
+        console.error(msg.text().slice(0, 300));
+      }
+    });
+    page.on('crash', () => errors.push('page crashed'));
+    return page;
   });
-  page.on('crash', () => errors.push('page crashed'));
+}
+
+async function open(context) {
+  const page = await attach(context);
   await page.goto(url);
   await ready(page);
+  return page;
+}
+
+/** A second page of the same world must stay blocked without starting the game or its workers. */
+async function conflict(context) {
+  const page = await attach(context);
+  await page.goto(url);
+  const panel = page.locator('[data-role=world-lock-conflict]');
+  await panel.waitFor();
+  const state = await page.evaluate(() => {
+    const box = document.querySelector('[data-role=world-lock-conflict]').getBoundingClientRect();
+    const top = document.elementFromPoint(400, 300);
+    return {
+      game: window.__webcraft === undefined,
+      canvas: document.querySelector('#canvas-container canvas') === null,
+      cover: [box.width, box.height],
+      topmost: !!top?.closest('[data-role=world-lock-conflict]'),
+      text: document.querySelector('[data-role=world-lock-conflict] h2').textContent,
+    };
+  });
+  assert.deepEqual(state, {
+    game: true, canvas: true, cover: [800, 600], topmost: true, text: '存档冲突：世界已在另一个页面中打开',
+  });
+  assert.equal(page.workers().length, 0);
   return page;
 }
 
@@ -236,11 +266,20 @@ async function snapshots(page, context) {
     }
   });
   assert.equal(rolledBack, true);
-  // A second page has its own SaveManager and cannot observe the first one's pending cache.
-  const reader = await open(context);
-  assert.deepEqual(await reader.evaluate(() => [cm.getBlock(4, 51, 4), inv.selectedHotbarIndex]), [3, 2]);
-  await reader.evaluate(() => g.dispose());
-  await reader.close();
+  // Only one page may own the world. A separate SaveManager reads the last commit and
+  // cannot observe the owner's pending cache.
+  const blocked = await conflict(context);
+  assert.deepEqual(await page.evaluate(async () => {
+    const reader = new storageManager.constructor();
+    await reader.init();
+    try {
+      const meta = await reader.loadWorldMeta(g.worldId);
+      const chunk = await reader.loadChunk(g.worldId, 0, 0);
+      return [chunk.getBlock(4, 51, 4), meta.hotbarIndex];
+    } finally {
+      reader.close();
+    }
+  }), [3, 2]);
   await page.evaluate(async () => {
     await g.saveWorld('manual');
     window.dispatchEvent(new PageTransitionEvent('pagehide'));
@@ -248,9 +287,15 @@ async function snapshots(page, context) {
     await storageManager.writeTail;
   });
   await page.close();
-  const fresh = await open(context);
-  assert.deepEqual(await fresh.evaluate(() => [cm.getBlock(4, 51, 4), inv.selectedHotbarIndex]), [144, 5]);
-  console.log('S1 compression race, transaction abort, independent read, retry, pagehide and reopen');
+  await blocked.waitForFunction(async () => {
+    const { held } = await navigator.locks.query();
+    return !held.some(lock => lock.name.startsWith('webcraft:world:'));
+  });
+  await blocked.click('[data-role=world-lock-conflict] button');
+  await ready(blocked);
+  assert.deepEqual(await blocked.evaluate(() => [cm.getBlock(4, 51, 4), inv.selectedHotbarIndex]), [144, 5]);
+  await (await conflict(context)).close();
+  console.log('S1 compression race, transaction abort, blocked second page, independent read, pagehide and takeover');
 }
 
 async function legacy(page) {
