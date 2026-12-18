@@ -9,8 +9,12 @@ const vite = await createServer({
 after(() => vite.close());
 const { acquireWorldLock } = await vite.ssrLoadModule('/src/storage/WorldLock.ts');
 
-test('web locks admit one writer per world and hand over after release', async () => {
-  const env = { locks: navigator.locks };
+const webLocks = globalThis.navigator?.locks;
+
+test('web locks admit one writer per world and hand over after release', {
+  skip: !webLocks && 'this Node.js runtime has no navigator.locks; the browser suite covers Web Locks',
+}, async () => {
+  const env = { locks: webLocks };
   const first = await acquireWorldLock('lock-a', env);
   const second = await acquireWorldLock('lock-a', env);
   const other = await acquireWorldLock('lock-b', env);
